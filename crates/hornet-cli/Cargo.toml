@@ -1,0 +1,23 @@
+[package]
+name = "hornet-cli"
+description = "Command line interface for hornet, an Arazzo workflow runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hornet"
+path = "src/main.rs"
+
+[dependencies]
+hornet-core.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,56 @@
+# Runtime expression cases (Arazzo 1.1.0, "Runtime Expressions").
+# valid: parsed and printed back unchanged.
+# invalid: rejected by the parser.
+valid:
+  - $url
+  - $method
+  - $statusCode
+  - $self
+  - $request.header.accept
+  - $request.query.page
+  - $request.path.petId
+  - $request.body
+  - $request.body#/user/uuid
+  - $response.header.X-Rate-Limit
+  - $response.body#/data/0/id
+  - $response.body#/a~1b/m~0n
+  - $message.payload
+  - $message.header.correlationId
+  - $inputs.username
+  - $inputs.user#/address/city
+  - $outputs.orderId
+  - $steps.login.outputs.token
+  - $steps.find_pets.outputs.pets#/0
+  - $workflows.buy-pet.inputs.petId
+  - $workflows.buy-pet.outputs.orderId#/id
+  - $sourceDescriptions.petStore.findPetsByStatus
+  - $sourceDescriptions.petStore.url
+  - $components.parameters.page
+  - $components.successActions.done
+  - $components.failureActions.retry
+invalid:
+  - $
+  - $status
+  - $statusCode.value
+  - $request
+  - $request.cookie.session
+  - $response.body.id
+  - $response.body#id
+  - $inputs.
+  - $inputs.user name
+  - $steps.login
+  - $steps.login.token
+  - $steps.log.in.outputs.token
+  - $workflows.buy-pet.steps.x
+  - $sourceDescriptions.petStore
+  - $components.inputs.x
+  - $components.parameters
+templates:
+  - text: Bearer {$steps.login.outputs.token}
+    expressions: 1
+  - text: /pets/{$inputs.petId}/photos/{$inputs.photoId}
+    expressions: 2
+  - text: plain text with {braces}
+    expressions: 0
+  - text: unclosed {$inputs.a
+    expressions: error

@@ -1,0 +1,103 @@
+# A complete Arazzo 1.1 description that uses most of the object model.
+arazzo: 1.1.0
+info:
+  title: Buy a pet
+  version: 1.0.0
+sourceDescriptions:
+  - name: petStore
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: buy-pet
+    summary: Find an available pet, log in and place an order
+    inputs:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+    steps:
+      - stepId: find-pets
+        operationId: findPetsByStatus
+        parameters:
+          - name: status
+            in: query
+            value: available
+          - reference: $components.parameters.page
+            value: 1
+        successCriteria:
+          - condition: $statusCode == 200
+          - context: $response.body
+            condition: $[?count(@) > 0]
+            type: jsonpath
+        onFailure:
+          - reference: $components.failureActions.retry-on-5xx
+        outputs:
+          petId: $response.body#/0/id
+          petName:
+            context: $response.body
+            selector: $[0].name
+            type:
+              type: jsonpath
+              version: rfc9535
+      - stepId: login
+        operationId: loginUser
+        requestBody:
+          contentType: application/json
+          payload:
+            username: $inputs.username
+            password: $inputs.password
+        successCriteria:
+          - condition: $statusCode == 200
+        onSuccess:
+          - name: go-order
+            type: goto
+            stepId: place-order
+        outputs:
+          token: $response.body#/token
+      - stepId: place-order
+        operationId: placeOrder
+        parameters:
+          - name: Authorization
+            in: header
+            value: Bearer {$steps.login.outputs.token}
+        requestBody:
+          contentType: application/json
+          payload:
+            petId: $steps.find-pets.outputs.petId
+            quantity: 1
+          replacements:
+            - target: /note
+              value: "Order for {$steps.find-pets.outputs.petName}"
+        successCriteria:
+          - condition: $statusCode == 201
+          - context: $response.header.Content-Type
+            condition: ^application/json
+            type: regex
+        onSuccess:
+          - reference: $components.successActions.done
+        outputs:
+          orderId: $response.body#/id
+    outputs:
+      orderId: $steps.place-order.outputs.orderId
+components:
+  parameters:
+    page:
+      name: page
+      in: query
+      value: 1
+  successActions:
+    done:
+      name: done
+      type: end
+  failureActions:
+    retry-on-5xx:
+      name: retry-on-5xx
+      type: retry
+      retryAfter: 1.5
+      retryLimit: 3
+      criteria:
+        - condition: $statusCode >= 500

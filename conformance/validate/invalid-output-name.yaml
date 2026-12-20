@@ -1,0 +1,16 @@
+# expect: invalid-output-name
+arazzo: 1.1.0
+info:
+  title: Case
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: w
+    steps:
+      - stepId: s
+        operationId: a
+        outputs:
+          "pet id": $response.body#/id

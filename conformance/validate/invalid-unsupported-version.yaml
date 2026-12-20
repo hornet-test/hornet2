@@ -1,0 +1,13 @@
+# expect: unsupported-version
+arazzo: 2.0.0
+info:
+  title: Case
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+workflows:
+  - workflowId: w
+    steps:
+      - stepId: s
+        operationId: op

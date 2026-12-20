@@ -1,0 +1,23 @@
+# goto needs one target; end must not have one.
+# expect: invalid-action
+# expect: invalid-action
+arazzo: 1.1.0
+info:
+  title: Case
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: w
+    steps:
+      - stepId: s
+        operationId: a
+        onSuccess:
+          - name: nowhere
+            type: goto
+        onFailure:
+          - name: stop
+            type: end
+            stepId: s

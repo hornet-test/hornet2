@@ -1,0 +1,15 @@
+# Arazzo 1.0.x documents stay valid.
+arazzo: 1.0.1
+info:
+  title: Legacy
+  version: 0.1.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+workflows:
+  - workflowId: ping
+    steps:
+      - stepId: ping
+        operationId: ping
+        successCriteria:
+          - condition: $statusCode == 200
