@@ -1,0 +1,19 @@
+# A parameter whose value cannot be resolved fails the step before any
+# request is sent.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: get
+      steps:
+        - stepId: get
+          operationId: getPet
+          parameters:
+            - { name: petId, in: path, value: $inputs.petId }
+workflowId: get
+exchanges: []
+expect:
+  passed: false
+  steps: { get: false }

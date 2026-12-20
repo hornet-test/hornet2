@@ -7,11 +7,13 @@ pub mod loader;
 pub mod model;
 pub mod openapi;
 pub mod pointer;
+pub mod run;
 pub mod runtime;
 pub mod validate;
 
 pub use loader::{LoadError, load_file, parse_str};
 pub use model::ArazzoDocument;
 pub use openapi::{Operation, ResolveError, Sources};
+pub use run::{RunOptions, StepReport, WorkflowReport, run_workflow};
 pub use runtime::Runtime;
 pub use validate::{Code, Diagnostic, Severity, has_errors, validate};

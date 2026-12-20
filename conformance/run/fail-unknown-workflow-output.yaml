@@ -1,0 +1,21 @@
+# A workflow output that cannot be resolved fails the workflow after all
+# steps passed.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: list
+      steps:
+        - stepId: list
+          operationId: listPets
+      outputs:
+        missing: $steps.list.outputs.missing
+workflowId: list
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 200, body: [] }
+expect:
+  passed: false
+  steps: { list: true }

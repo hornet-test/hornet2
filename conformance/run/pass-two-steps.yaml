@@ -1,0 +1,63 @@
+# A request built from inputs and an earlier step's output (Arazzo 1.1.0,
+# Parameter Object, Request Body Object, Step Object outputs, Workflow
+# Object outputs). Path parameters come from the Path Item Object's
+# template; header and query parameters go on the request.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: adopt
+      inputs:
+        type: object
+        properties:
+          name: { type: string }
+          token: { type: string }
+      parameters:
+        - { name: Authorization, in: header, value: "Bearer {$inputs.token}" }
+      steps:
+        - stepId: create
+          operationId: createPet
+          requestBody:
+            contentType: application/json
+            payload: { name: $inputs.name, tags: [new] }
+          successCriteria:
+            - condition: $statusCode == 201
+          outputs:
+            id: $response.body#/id
+        - stepId: fetch
+          operationPath: "{$sourceDescriptions.petstore.url}#/paths/~1pets~1{petId}/get"
+          parameters:
+            - { name: petId, in: path, value: $steps.create.outputs.id }
+            - { name: verbose, in: query, value: true }
+          successCriteria:
+            - condition: $statusCode == 200
+            - context: $response.body
+              condition: $.tags[?@ == 'new']
+              type: jsonpath
+          outputs:
+            name: $response.body#/name
+            type: $response.header.Content-Type
+      outputs:
+        petId: $steps.create.outputs.id
+        petName: $steps.fetch.outputs.name
+workflowId: adopt
+inputs: { name: Rex, token: s3cret }
+exchanges:
+  - request:
+      method: POST
+      path: /pets
+      headers: { authorization: Bearer s3cret, content-type: application/json }
+      body: { name: Rex, tags: [new] }
+    response: { status: 201, body: { id: 7 } }
+  - request:
+      method: GET
+      path: /pets/7
+      query: { verbose: "true" }
+      headers: { authorization: Bearer s3cret }
+    response: { status: 200, body: { id: 7, name: Rex, tags: [new] } }
+expect:
+  passed: true
+  steps: { create: true, fetch: true }
+  outputs: { petId: 7, petName: Rex }
