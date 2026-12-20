@@ -1,0 +1,83 @@
+# Criterion evaluation (Arazzo 1.1.0, "Criterion Object" / "Condition Evaluation").
+# Every case runs against the same runtime data below.
+runtime:
+  url: https://api.example.com/pets?status=available
+  method: GET
+  statusCode: 200
+  inputs:
+    threshold: 2
+    expectedStatus: available
+    statusPattern: avail.*
+  steps:
+    login:
+      token: abc123
+      userId: 42
+  response:
+    headers:
+      Content-Type: application/json; charset=utf-8
+      X-Rate-Limit: "100"
+    body:
+      count: 3
+      status: Available
+      data:
+        - id: 1
+          name: Rex
+          status: available
+          tags: [dog]
+        - id: 2
+          name: Tom
+          status: sold
+          tags: []
+      next: null
+      note: "it's fine"
+cases:
+  # simple: comparisons
+  - { condition: "$statusCode == 200", pass: true }
+  - { condition: "$statusCode != 200", pass: false }
+  - { condition: "$statusCode >= 200 && $statusCode < 300", pass: true }
+  - { condition: "$statusCode == 404 || $statusCode == 200", pass: true }
+  - { condition: "!($statusCode == 500)", pass: true }
+  - { condition: "($statusCode == 200 || false) && true", pass: true }
+  # simple: property de-reference and index on runtime expressions
+  - { condition: "$response.body.count > $inputs.threshold", pass: true }
+  - { condition: "$response.body.data[0].name == 'Rex'", pass: true }
+  - { condition: "$response.body.data[1].tags[0] == null", pass: true }
+  - { condition: "$response.body#/data/1/id == 2", pass: true }
+  - { condition: "$response.body.next == null", pass: true }
+  - { condition: "$response.body.data != null", pass: true }
+  - { condition: "$response.body.missing == null", pass: true }
+  # simple: strings compare case-insensitively, '' escapes a quote
+  - { condition: "$response.body.status == 'available'", pass: true }
+  - { condition: "$response.body.note == 'it''s fine'", pass: true }
+  - { condition: "$response.header.content-type == 'APPLICATION/JSON; CHARSET=UTF-8'", pass: true }
+  # simple: numeric strings are coerced for numeric comparison
+  - { condition: "$response.header.X-Rate-Limit > 99", pass: true }
+  - { condition: "$response.header.X-Rate-Limit == 100", pass: true }
+  # simple: null only equals null
+  - { condition: "$response.body.next > 0", pass: false }
+  - { condition: "null == null", pass: true }
+  # simple: other runtime sources
+  - { condition: "$steps.login.outputs.userId == 42", pass: true }
+  - { condition: "$method == 'get'", pass: true }
+  # simple: evaluation errors fail
+  - { condition: "$statusCode ==", pass: false, error: true }
+  - { condition: "$response.body.count > 'abc'", pass: false }
+  # regex
+  - { context: $statusCode, condition: '^2\d{2}$', type: regex, pass: true }
+  - { context: $response.header.Content-Type, condition: '^application/json', type: regex, pass: true }
+  - { context: '$response.body#/data/0/status', condition: '^({$inputs.statusPattern})$', type: regex, pass: true }
+  - { context: '$response.body#/missing', condition: '.*', type: regex, pass: false }
+  - { context: $statusCode, condition: '(', type: regex, pass: false, error: true }
+  # jsonpath (RFC 9535): passes on a non-empty nodelist
+  - { context: $response.body, condition: '$.data[*]', type: jsonpath, pass: true }
+  - { context: $response.body, condition: '$.data[?@.status == "sold"]', type: jsonpath, pass: true }
+  - { context: $response.body, condition: '$.data[?@.status == "{$inputs.expectedStatus}"]', type: jsonpath, pass: true }
+  - { context: $response.body, condition: '$.data[?@.id > 5]', type: jsonpath, pass: false }
+  - { context: $response.body, condition: '$[?count(@.*) > 0]', type: jsonpath, pass: true }
+  - { context: $response.body, condition: '$.data[?', type: jsonpath, pass: false, error: true }
+  - context: $response.body
+    condition: '$.data[0].tags[*]'
+    type: { type: jsonpath, version: rfc9535 }
+    pass: true
+  # xpath is not supported yet: it fails with an error instead of passing
+  - { context: $response.body, condition: '/root', type: xpath, pass: false, error: true }

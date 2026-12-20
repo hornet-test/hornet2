@@ -1,0 +1,19 @@
+# Simple conditions are parsed; references inside them are checked too.
+# expect: invalid-condition
+# expect: unknown-step-reference
+arazzo: 1.1.0
+info:
+  title: Case
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: w
+    steps:
+      - stepId: s
+        operationId: a
+        successCriteria:
+          - condition: $statusCode = 200
+          - condition: $steps.other.outputs.id != null

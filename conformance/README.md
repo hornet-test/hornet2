@@ -19,6 +19,13 @@ File name prefixes are for people: `valid-`, `invalid-` (errors) and
 Runtime expressions that must parse (and print back unchanged), expressions
 that must be rejected, and strings with embedded `{$...}` expressions.
 
+## criteria.yaml
+
+Criterion Objects evaluated against one set of runtime data (status code,
+inputs, step outputs, response headers and body). Each case says whether it
+must pass and whether it must report an evaluation error. Covers `simple`,
+`regex` and `jsonpath`; `xpath` must fail with an error until it is supported.
+
 ## Running
 
 ```bash

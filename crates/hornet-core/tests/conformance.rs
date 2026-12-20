@@ -107,3 +107,47 @@ fn expression_cases() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+#[derive(Deserialize)]
+struct CriteriaCases {
+    runtime: hornet_core::Runtime,
+    cases: Vec<CriteriaCase>,
+}
+
+#[derive(Deserialize)]
+struct CriteriaCase {
+    #[serde(flatten)]
+    criterion: hornet_core::model::Criterion,
+    pass: bool,
+    #[serde(default)]
+    error: bool,
+}
+
+#[test]
+fn criteria_cases() {
+    let src = fs::read_to_string(conformance_dir().join("criteria.yaml")).unwrap();
+    let mut cases: CriteriaCases = serde_yaml_ng::from_str(&src).unwrap();
+    // Runtime data in the file holds steps' outputs as plain maps.
+    if cases.runtime.inputs.is_null() {
+        cases.runtime.inputs = serde_json::json!({});
+    }
+    let mut failures = Vec::new();
+    for case in &cases.cases {
+        let result = hornet_core::criteria::evaluate(&case.criterion, &cases.runtime);
+        if result.passed != case.pass || result.error.is_some() != case.error {
+            failures.push(format!(
+                "{:?} ({}): expected pass={} error={}, got pass={} error={:?}",
+                case.criterion.condition,
+                case.criterion
+                    .criterion_type
+                    .as_ref()
+                    .map_or("simple", |t| t.name()),
+                case.pass,
+                case.error,
+                result.passed,
+                result.error
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
