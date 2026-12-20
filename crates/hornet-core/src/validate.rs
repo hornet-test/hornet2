@@ -53,6 +53,7 @@ pub enum Code {
     DuplicateParameter,
     MissingParameterLocation,
     InvalidCriterion,
+    InvalidCondition,
     AsyncFieldOnHttpStep,
     UnknownField,
 }
@@ -87,6 +88,7 @@ impl Code {
             Code::DuplicateParameter => "duplicate-parameter",
             Code::MissingParameterLocation => "missing-parameter-location",
             Code::InvalidCriterion => "invalid-criterion",
+            Code::InvalidCondition => "invalid-condition",
             Code::AsyncFieldOnHttpStep => "async-field-on-http-step",
             Code::UnknownField => "unknown-field",
         }
@@ -729,6 +731,26 @@ impl<'a> Validator<'a> {
             if let Some(ctx) = &c.context {
                 self.expression(ctx, &format!("{cpath}/context"));
             }
+            let is_simple = c
+                .criterion_type
+                .as_ref()
+                .is_none_or(|t| t.name() == "simple");
+            if is_simple {
+                match crate::criteria::parse_simple(&c.condition) {
+                    Ok(node) => self.condition_refs(&node, &format!("{cpath}/condition")),
+                    Err(e) => self.push(
+                        Code::InvalidCondition,
+                        format!("{cpath}/condition"),
+                        format!("cannot parse condition `{}`: {e}", c.condition),
+                    ),
+                }
+            } else if let Err(e) = expr::parse_template(&c.condition) {
+                self.push(
+                    Code::InvalidExpression,
+                    format!("{cpath}/condition"),
+                    e.to_string(),
+                );
+            }
             if let Some(t) = &c.criterion_type {
                 let name = t.name();
                 if !matches!(name, "simple" | "regex" | "jsonpath" | "xpath") {
@@ -744,6 +766,19 @@ impl<'a> Validator<'a> {
                         format!("a `{name}` criterion needs a context"),
                     );
                 }
+            }
+        }
+    }
+
+    fn condition_refs(&mut self, node: &crate::criteria::Node, path: &str) {
+        use crate::criteria::Node;
+        match node {
+            Node::Expr(e) => self.check_reference(e, path),
+            Node::Lit(_) => {}
+            Node::Prop(n, _) | Node::Index(n, _) | Node::Not(n) => self.condition_refs(n, path),
+            Node::And(a, b) | Node::Or(a, b) | Node::Cmp(a, _, b) => {
+                self.condition_refs(a, path);
+                self.condition_refs(b, path);
             }
         }
     }

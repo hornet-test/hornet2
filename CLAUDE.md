@@ -9,7 +9,8 @@ git history and the `v0.1-legacy` tag; do not port it back.
 ## Layout
 
 ```
-crates/hornet-core/   library: model, loader, validate, expr (runtime expressions), pointer
+crates/hornet-core/   library: model, loader, validate, expr (runtime expressions), pointer,
+                      runtime (evaluating expressions), criteria (successCriteria)
 crates/hornet-cli/    the `hornet` binary (clap)
 conformance/          spec cases shared by tests; see conformance/README.md
 ```
