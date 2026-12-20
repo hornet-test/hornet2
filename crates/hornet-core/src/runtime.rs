@@ -256,6 +256,54 @@ mod tests {
     }
 
     #[test]
+    fn evaluates_request_workflow_and_source_data() {
+        let mut rt = runtime();
+        rt.url = Some("https://x.test/pets/7".into());
+        rt.method = Some("GET".into());
+        rt.request = Some(MessageData {
+            query: [("page".to_string(), "2".to_string())].into(),
+            path: [("id".to_string(), "7".to_string())].into(),
+            body: Some(json!({"a": 1})),
+            ..MessageData::default()
+        });
+        rt.message = Some(MessageData {
+            body: Some(json!({"e": true})),
+            ..MessageData::default()
+        });
+        rt.outputs.insert("o".into(), json!([1, 2]));
+        rt.workflows.insert(
+            "wf".into(),
+            WorkflowValues {
+                inputs: [("i".to_string(), json!("in"))].into(),
+                outputs: [("r".to_string(), json!({"x": 1}))].into(),
+            },
+        );
+        rt.source_descriptions
+            .insert("api".into(), "https://x.test/openapi.yaml".into());
+        let e = |s: &str| rt.evaluate(&expr::parse(s).unwrap());
+        assert_eq!(e("$url"), Some(json!("https://x.test/pets/7")));
+        assert_eq!(e("$method"), Some(json!("GET")));
+        assert_eq!(e("$request.query.page"), Some(json!("2")));
+        assert_eq!(e("$request.path.id"), Some(json!("7")));
+        assert_eq!(e("$request.body"), Some(json!({"a": 1})));
+        assert_eq!(e("$message.payload#/e"), Some(json!(true)));
+        assert_eq!(e("$outputs.o#/1"), Some(json!(2)));
+        assert_eq!(e("$outputs.o.1"), Some(json!(2)));
+        assert_eq!(e("$workflows.wf.inputs.i"), Some(json!("in")));
+        assert_eq!(e("$workflows.wf.outputs.r#/x"), Some(json!(1)));
+        assert_eq!(
+            e("$sourceDescriptions.api.url"),
+            Some(json!("https://x.test/openapi.yaml"))
+        );
+        assert_eq!(e("$sourceDescriptions.api.getPet"), None);
+        assert_eq!(e("$components.parameters.p"), None);
+        assert_eq!(e("$self"), None);
+        assert_eq!(e("$inputs.id.deeper"), None);
+        assert_eq!(rt.render("{$inputs.user}").unwrap(), r#"{"name":"ann"}"#);
+        assert!(matches!(rt.render("{$nope.x}"), Err(EvalError::Syntax(_))));
+    }
+
+    #[test]
     fn renders_and_resolves() {
         let rt = runtime();
         assert_eq!(

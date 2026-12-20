@@ -419,6 +419,63 @@ mod tests {
         assert_eq!(tokens.len(), 5);
     }
 
+    use crate::model::{Criterion, TypeSpec};
+    use crate::runtime::Runtime;
+    use serde_json::json;
+
+    fn simple(cond: &str, rt: &Runtime) -> Result<bool, String> {
+        evaluate_simple(cond, rt)
+    }
+
+    #[test]
+    fn literals_and_operators() {
+        let rt = Runtime::default();
+        assert_eq!(simple("1.5e1 >= 15", &rt), Ok(true));
+        assert_eq!(simple("-1 < 0", &rt), Ok(true));
+        assert_eq!(simple("'b' > 'A'", &rt), Ok(true));
+        assert_eq!(simple("'10' <= '9'", &rt), Ok(false));
+        assert_eq!(simple("true == true", &rt), Ok(true));
+        assert_eq!(simple("!null", &rt), Ok(true));
+        assert_eq!(simple("null < 1", &rt), Ok(false));
+        assert_eq!(simple("null != 1", &rt), Ok(true));
+        assert_eq!(simple("false || 'x'", &rt), Ok(true));
+        assert!(simple("1 == 1 #", &rt).is_err());
+        assert!(simple("maybe", &rt).is_err());
+        assert!(simple("1.2.3 == 1", &rt).is_err());
+    }
+
+    #[test]
+    fn indexes_objects_and_arrays() {
+        let rt = Runtime {
+            inputs: json!({"m": {"k": [10, 20]}}),
+            ..Runtime::default()
+        };
+        assert_eq!(simple("$inputs.m['k'][1] == 20", &rt), Ok(true));
+        assert_eq!(simple("$inputs.m[0] == null", &rt), Ok(true));
+        assert_eq!(simple("$inputs.m.k.x == null", &rt), Ok(true));
+        assert!(simple("$inputs.m[true]", &rt).is_err());
+        assert!(simple("$inputs.m[0", &rt).is_err());
+        assert!(simple("$inputs.m[0] .", &rt).is_err());
+    }
+
+    #[test]
+    fn criterion_type_errors() {
+        let rt = Runtime::default();
+        let mk = |t: &str, ctx: Option<&str>| Criterion {
+            context: ctx.map(str::to_string),
+            condition: "x".into(),
+            criterion_type: Some(TypeSpec::Name(t.into())),
+            extensions: Default::default(),
+        };
+        for c in [mk("yaml", Some("$statusCode")), mk("regex", None)] {
+            let r = evaluate(&c, &rt);
+            assert!(!r.passed && r.error.is_some());
+        }
+        let results = evaluate_all(&[mk("regex", Some("$statusCode"))], &rt);
+        assert!(!all_passed(&results));
+        assert!(results[0].error.is_none());
+    }
+
     #[test]
     fn parse_errors_are_reported() {
         assert!(parse_simple("$statusCode ==").is_err());
