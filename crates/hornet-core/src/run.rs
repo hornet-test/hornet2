@@ -367,6 +367,98 @@ mod tests {
         assert!(replace(&mut v, "a", json!(0)).is_err());
     }
 
+    async fn run_yaml(steps: &str, base_url: Option<String>) -> WorkflowReport {
+        let src = format!(
+            "arazzo: 1.1.0\ninfo: {{title: t, version: '1'}}\nsourceDescriptions:\n  - {{name: api, url: x.yaml}}\ncomponents:\n  parameters:\n    p: {{name: p, in: query, value: 1}}\nworkflows:\n  - workflowId: w\n    steps:\n{steps}"
+        );
+        let doc = crate::parse_str(&src).unwrap();
+        let mut sources = Sources::new();
+        sources.insert(
+            "api",
+            json!({"paths": {"/t": {"post": {"operationId": "t"}}}}),
+        );
+        let opts = RunOptions {
+            base_url,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+        run_workflow(&doc, &sources, "w", json!({}), &opts).await
+    }
+
+    async fn first_error(steps: &str, base_url: Option<String>) -> String {
+        let r = run_yaml(steps, base_url).await;
+        r.steps[0].error.clone().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn reports_steps_that_cannot_run() {
+        let base = Some("http://127.0.0.1:9".to_string());
+        let cases = [
+            (
+                "      - {stepId: a, operationId: t, workflowId: w}\n",
+                "exactly one target",
+            ),
+            ("      - {stepId: a, operationId: nope}\n", "was not found"),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{name: x, value: 1}]\n",
+                "has no `in`",
+            ),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{reference: $components.inputs.x}]\n",
+                "not a parameter reference",
+            ),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{reference: $components.parameters.q}]\n",
+                "unknown component",
+            ),
+            (
+                "      - stepId: a\n        operationId: t\n        requestBody: {payload: {}, replacements: [{target: /x/y, value: 1}]}\n",
+                "not in the payload",
+            ),
+            ("      - {stepId: a, operationId: t}\n", "request failed"),
+        ];
+        for (steps, want) in cases {
+            let got = first_error(steps, base.clone()).await;
+            assert!(got.contains(want), "{want}: {got}");
+        }
+        let got = first_error("      - {stepId: a, operationId: t}\n", None).await;
+        assert!(got.contains("no server URL"), "{got}");
+        let r = run_yaml("      - {stepId: a, operationId: t}\n", base).await;
+        let doc = crate::parse_str("arazzo: 1.1.0\ninfo: {title: t, version: '1'}\nsourceDescriptions: []\nworkflows: []\n").unwrap();
+        let missing = run_workflow(
+            &doc,
+            &Sources::new(),
+            "zz",
+            json!({}),
+            &RunOptions::default(),
+        )
+        .await;
+        assert!(!r.passed && missing.error.unwrap().contains("`zz`"));
+    }
+
+    #[tokio::test]
+    async fn sends_text_bodies_and_reads_text_responses() {
+        use wiremock::matchers::{body_string, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string("hello"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("plain"))
+            .mount(&server)
+            .await;
+        let steps = "      - stepId: a\n        operationId: t\n        parameters: [{reference: $components.parameters.p, value: 2}]\n        requestBody: {contentType: text/plain, payload: hello}\n        outputs:\n          body: $response.body\n          bad: {context: $response.body, selector: //a, type: xpath}\n";
+        let r = run_yaml(steps, Some(server.uri())).await;
+        let step = &r.steps[0];
+        assert_eq!(step.status_code, Some(200));
+        assert!(step.url.as_deref().unwrap().ends_with("/t?p=2"));
+        assert_eq!(step.outputs.get("body"), Some(&json!("plain")));
+        assert!(
+            step.error
+                .as_deref()
+                .unwrap()
+                .contains("`xpath` is not supported")
+        );
+    }
+
     #[test]
     fn encodes_path_segments() {
         assert_eq!(encode_segment("a b/ç~"), "a%20b%2F%C3%A7~");
