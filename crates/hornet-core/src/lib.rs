@@ -5,11 +5,13 @@ pub mod criteria;
 pub mod expr;
 pub mod loader;
 pub mod model;
+pub mod openapi;
 pub mod pointer;
 pub mod runtime;
 pub mod validate;
 
 pub use loader::{LoadError, load_file, parse_str};
 pub use model::ArazzoDocument;
+pub use openapi::{Operation, ResolveError, Sources};
 pub use runtime::Runtime;
 pub use validate::{Code, Diagnostic, Severity, has_errors, validate};

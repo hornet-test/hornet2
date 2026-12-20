@@ -151,3 +151,68 @@ fn criteria_cases() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+#[derive(Deserialize)]
+struct ResolveCases {
+    sources: indexmap::IndexMap<String, String>,
+    cases: Vec<ResolveCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveCase {
+    name: String,
+    operation_id: Option<String>,
+    operation_path: Option<String>,
+    expect: Option<ExpectedOperation>,
+    error: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct ExpectedOperation {
+    source: String,
+    method: String,
+    path: String,
+    server: Option<String>,
+}
+
+#[test]
+fn resolve_cases() {
+    use hornet_core::model::StepTarget;
+
+    let dir = conformance_dir().join("resolve");
+    let src = fs::read_to_string(dir.join("cases.yaml")).unwrap();
+    let cases: ResolveCases = serde_yaml_ng::from_str(&src).unwrap();
+    let mut sources = hornet_core::Sources::new();
+    for (name, file) in &cases.sources {
+        let doc = fs::read_to_string(dir.join(file)).unwrap();
+        sources.insert(name.clone(), serde_yaml_ng::from_str(&doc).unwrap());
+    }
+
+    let mut failures = Vec::new();
+    for case in &cases.cases {
+        let target = match (&case.operation_id, &case.operation_path) {
+            (Some(id), None) => StepTarget::OperationId(id),
+            (None, Some(p)) => StepTarget::OperationPath(p),
+            _ => panic!(
+                "{}: give exactly one of operationId, operationPath",
+                case.name
+            ),
+        };
+        let got = sources.resolve(target).map(|op| ExpectedOperation {
+            source: op.source,
+            method: op.method,
+            path: op.path,
+            server: op.server,
+        });
+        match (&case.expect, &case.error, got) {
+            (Some(want), None, Ok(got)) if *want == got => {}
+            (None, Some(kind), Err(e)) if e.kind() == kind => {}
+            (want, kind, got) => failures.push(format!(
+                "{}: expected {want:?} / error {kind:?}, got {got:?}",
+                case.name
+            )),
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
