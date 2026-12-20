@@ -1,0 +1,16 @@
+# expect: duplicate-step-id
+arazzo: 1.1.0
+info:
+  title: Case
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: w
+    steps:
+      - stepId: s
+        operationId: a
+      - stepId: s
+        operationId: b

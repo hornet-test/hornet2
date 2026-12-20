@@ -1,0 +1,109 @@
+//! Runs the shared cases in `/conformance`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hornet_core::expr::{self, Segment};
+use serde::Deserialize;
+
+fn conformance_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance")
+}
+
+fn expected_codes(src: &str) -> Vec<String> {
+    let mut codes: Vec<String> = src
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("# expect:"))
+        .map(|c| c.trim().to_string())
+        .collect();
+    codes.sort();
+    codes
+}
+
+#[test]
+fn validate_cases() {
+    let dir = conformance_dir().join("validate");
+    let mut entries: Vec<_> = fs::read_dir(&dir)
+        .expect("conformance/validate exists")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "yaml"))
+        .collect();
+    entries.sort();
+    assert!(entries.len() >= 20, "expected at least 20 cases");
+
+    let mut failures = Vec::new();
+    for path in &entries {
+        let src = fs::read_to_string(path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let doc = match hornet_core::parse_str(&src) {
+            Ok(doc) => doc,
+            Err(e) => {
+                failures.push(format!("{name}: failed to parse: {e}"));
+                continue;
+            }
+        };
+        let diags = hornet_core::validate(&doc);
+        let mut actual: Vec<String> = diags.iter().map(|d| d.code.to_string()).collect();
+        actual.sort();
+        let expected = expected_codes(&src);
+        if actual != expected {
+            let detail: Vec<String> = diags.iter().map(ToString::to_string).collect();
+            failures.push(format!(
+                "{name}: expected {expected:?}, got {actual:?}\n    {}",
+                detail.join("\n    ")
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[derive(Deserialize)]
+struct ExpressionCases {
+    valid: Vec<String>,
+    invalid: Vec<String>,
+    templates: Vec<TemplateCase>,
+}
+
+#[derive(Deserialize)]
+struct TemplateCase {
+    text: String,
+    expressions: serde_json::Value,
+}
+
+#[test]
+fn expression_cases() {
+    let src = fs::read_to_string(conformance_dir().join("expressions.yaml")).unwrap();
+    let cases: ExpressionCases = serde_yaml_ng::from_str(&src).unwrap();
+    let mut failures = Vec::new();
+
+    for s in &cases.valid {
+        match expr::parse(s) {
+            Ok(e) if e.to_string() == *s => {}
+            Ok(e) => failures.push(format!("{s}: printed back as {e}")),
+            Err(e) => failures.push(format!("{s}: {e}")),
+        }
+    }
+    for s in &cases.invalid {
+        if let Ok(e) = expr::parse(s) {
+            failures.push(format!("{s}: should be rejected, parsed as {e:?}"));
+        }
+    }
+    for t in &cases.templates {
+        let result = expr::parse_template(&t.text);
+        match (&t.expressions, result) {
+            (serde_json::Value::String(s), Err(_)) if s == "error" => {}
+            (serde_json::Value::Number(n), Ok(segs)) => {
+                let count = segs
+                    .iter()
+                    .filter(|s| matches!(s, Segment::Expression(_)))
+                    .count() as u64;
+                if Some(count) != n.as_u64() {
+                    failures.push(format!("{}: expected {n} expressions, got {count}", t.text));
+                }
+            }
+            (want, got) => failures.push(format!("{}: expected {want}, got {got:?}", t.text)),
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

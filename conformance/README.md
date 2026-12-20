@@ -1,0 +1,26 @@
+# conformance
+
+Spec cases that hornet must pass. Each case is plain data, so a case can be
+written before the code that makes it pass, and the same files can be run
+against other Arazzo tools.
+
+## validate/
+
+One Arazzo description per file. Lines `# expect: <code>` at the top list the
+findings `hornet validate` must report, one line per finding (codes repeat
+when a finding repeats). A file with no `expect` line must produce no
+findings at all, warnings included.
+
+File name prefixes are for people: `valid-`, `invalid-` (errors) and
+`warn-` (warnings only).
+
+## expressions.yaml
+
+Runtime expressions that must parse (and print back unchanged), expressions
+that must be rejected, and strings with embedded `{$...}` expressions.
+
+## Running
+
+```bash
+cargo test -p hornet-core --test conformance
+```

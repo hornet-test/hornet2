@@ -1,0 +1,49 @@
+# Several sources: operations are addressed through $sourceDescriptions,
+# by operationPath, and one workflow calls another.
+arazzo: 1.1.0
+info:
+  title: Multi source
+  version: 1.0.0
+sourceDescriptions:
+  - name: users
+    url: https://example.com/users.yaml
+    type: openapi
+  - name: billing
+    url: https://example.com/billing.yaml
+    type: openapi
+workflows:
+  - workflowId: create-user
+    inputs:
+      type: object
+      properties:
+        email:
+          type: string
+    steps:
+      - stepId: create
+        operationId: $sourceDescriptions.users.createUser
+        requestBody:
+          payload:
+            email: $inputs.email
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          userId: $response.body#/id
+    outputs:
+      userId: $steps.create.outputs.userId
+  - workflowId: subscribe
+    dependsOn: [create-user]
+    steps:
+      - stepId: new-user
+        workflowId: create-user
+        parameters:
+          - name: email
+            value: someone@example.com
+        outputs:
+          userId: $outputs.userId
+      - stepId: subscribe
+        operationPath: '{$sourceDescriptions.billing.url}#/paths/~1subscriptions/post'
+        requestBody:
+          payload:
+            userId: $workflows.create-user.outputs.userId
+        successCriteria:
+          - condition: $statusCode == 201

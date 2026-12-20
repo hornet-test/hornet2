@@ -1,0 +1,26 @@
+# expect: unknown-step-reference
+# expect: unknown-step-output
+arazzo: 1.1.0
+info:
+  title: Case
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: w
+    steps:
+      - stepId: login
+        operationId: login
+        outputs:
+          token: $response.body#/token
+      - stepId: me
+        operationId: me
+        parameters:
+          - name: Authorization
+            in: header
+            value: Bearer {$steps.signin.outputs.token}
+          - name: X-Session
+            in: header
+            value: $steps.login.outputs.session

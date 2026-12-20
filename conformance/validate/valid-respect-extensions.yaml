@@ -1,0 +1,35 @@
+# Extensions used by Redocly Respect (x-security, x-operation) and other
+# x- fields are accepted without findings.
+arazzo: 1.0.1
+info:
+  title: Respect compatible
+  version: 1.0.0
+  x-team: platform
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+    type: openapi
+workflows:
+  - workflowId: me
+    inputs:
+      type: object
+      properties:
+        token:
+          type: string
+    steps:
+      - stepId: me
+        operationId: getMe
+        x-security:
+          - scheme:
+              type: http
+              scheme: bearer
+            values:
+              token: $inputs.token
+        successCriteria:
+          - condition: $statusCode == 200
+      - stepId: health
+        x-operation:
+          url: https://example.com/health
+          method: get
+        operationId: health
+x-generated-by: hand
