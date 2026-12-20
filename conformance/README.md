@@ -26,6 +26,13 @@ inputs, step outputs, response headers and body). Each case says whether it
 must pass and whether it must report an evaluation error. Covers `simple`,
 `regex` and `jsonpath`; `xpath` must fail with an error until it is supported.
 
+## resolve/
+
+How step targets (`operationId`, qualified `$sourceDescriptions.<name>.<id>`
+and `operationPath`) resolve to an operation in the OpenAPI sources next to
+`cases.yaml`. Each case gives the expected source, method, path template and
+server URL, or the kind of error resolution must fail with.
+
 ## Running
 
 ```bash

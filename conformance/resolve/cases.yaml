@@ -1,0 +1,61 @@
+# Operation resolution for step targets (Arazzo 1.1.0, Step Object:
+# operationId and operationPath). Both sources below are loaded for every
+# case. `expect` gives the HTTP method, the path template and the server
+# URL the request goes to; `error` says resolution must fail and with which
+# kind of error.
+sources:
+  petstore: petstore.openapi.yaml
+  users: users.openapi.yaml
+
+cases:
+  - name: unique operationId
+    operationId: listUsers
+    expect: { source: users, method: GET, path: /users, server: null }
+
+  - name: qualified operationId
+    operationId: $sourceDescriptions.petstore.listPets
+    expect: { source: petstore, method: GET, path: /pets, server: https://api.example.com/v1 }
+
+  - name: operation servers win over document servers
+    operationId: createPet
+    expect: { source: petstore, method: POST, path: /pets, server: https://write.example.com/v1 }
+
+  - name: path item servers win over document servers
+    operationId: deletePet
+    expect: { source: petstore, method: DELETE, path: "/pets/{petId}", server: https://pets.example.com }
+
+  - name: operationPath with escaped path
+    operationPath: "{$sourceDescriptions.petstore.url}#/paths/~1pets~1{petId}/get"
+    expect: { source: petstore, method: GET, path: "/pets/{petId}", server: https://pets.example.com }
+
+  - name: operationPath into the second source
+    operationPath: "{$sourceDescriptions.users.url}#/paths/~1users/get"
+    expect: { source: users, method: GET, path: /users, server: null }
+
+  - name: same operationId in two sources
+    operationId: listPets
+    error: ambiguous
+
+  - name: unknown operationId
+    operationId: updatePet
+    error: not-found
+
+  - name: qualified operationId in the wrong source
+    operationId: $sourceDescriptions.users.getPet
+    error: not-found
+
+  - name: unknown source description
+    operationId: $sourceDescriptions.billing.listInvoices
+    error: unknown-source
+
+  - name: operationPath to a missing method
+    operationPath: "{$sourceDescriptions.petstore.url}#/paths/~1pets/put"
+    error: not-found
+
+  - name: operationPath that is not an operation
+    operationPath: "{$sourceDescriptions.petstore.url}#/paths/~1pets"
+    error: not-operation
+
+  - name: operationPath without a source expression
+    operationPath: "openapi.yaml#/paths/~1pets/get"
+    error: invalid

@@ -1,0 +1,18 @@
+openapi: 3.0.3
+info:
+  title: Users
+  version: 1.0.0
+paths:
+  /users:
+    get:
+      operationId: listUsers
+      responses:
+        "200":
+          description: ok
+  /pets:
+    get:
+      # Same operationId as in the petstore: unqualified use is ambiguous.
+      operationId: listPets
+      responses:
+        "200":
+          description: ok
