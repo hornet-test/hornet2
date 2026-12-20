@@ -2,7 +2,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use hornet_core::{Diagnostic, has_errors, load_file, validate};
+use hornet_core::model::SourceType;
+use hornet_core::{
+    ArazzoDocument, Diagnostic, RunOptions, Sources, WorkflowReport, has_errors, load_file,
+    run_workflow, validate,
+};
 use serde::Serialize;
 
 /// hornet: run Arazzo workflows as API tests.
@@ -27,6 +31,30 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Run workflows against the APIs their source descriptions describe.
+    Run {
+        /// Arazzo file (YAML or JSON).
+        file: PathBuf,
+        /// Workflow to run (repeatable). Runs every workflow when omitted.
+        #[arg(short, long = "workflow")]
+        workflows: Vec<String>,
+        /// Workflow input as `name=value`; the value is read as JSON when it
+        /// parses, otherwise as a string.
+        #[arg(short, long = "input", value_parser = parse_input)]
+        inputs: Vec<(String, serde_json::Value)>,
+        /// Send every request to this base URL instead of the OpenAPI servers.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
+}
+
+fn parse_input(s: &str) -> Result<(String, serde_json::Value), String> {
+    let (k, v) = s.split_once('=').ok_or("expected name=value")?;
+    let value = serde_json::from_str(v).unwrap_or_else(|_| v.into());
+    Ok((k.to_string(), value))
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -51,6 +79,146 @@ fn main() -> ExitCode {
             format,
             strict,
         } => run_validate(&files, format, strict),
+        Command::Run {
+            file,
+            workflows,
+            inputs,
+            base_url,
+            format,
+        } => {
+            let runtime = match tokio::runtime::Runtime::new() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("failed to start: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let inputs = inputs.into_iter().collect();
+            runtime.block_on(run(&file, &workflows, inputs, base_url, format))
+        }
+    }
+}
+
+async fn run(
+    file: &std::path::Path,
+    workflows: &[String],
+    inputs: serde_json::Map<String, serde_json::Value>,
+    base_url: Option<String>,
+    format: Format,
+) -> ExitCode {
+    let doc = match load_file(file) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{}: error: {e}", file.display());
+            return ExitCode::from(2);
+        }
+    };
+    let diagnostics = validate(&doc);
+    if has_errors(&diagnostics) {
+        for d in &diagnostics {
+            eprintln!("{}: {d}", file.display());
+        }
+        return ExitCode::from(2);
+    }
+    let opts = RunOptions {
+        base_url,
+        client: reqwest::Client::new(),
+    };
+    let base_dir = file.parent().unwrap_or(std::path::Path::new("."));
+    let (mut sources, errors) = Sources::load_files(&doc, base_dir);
+    if let Err(e) = fetch_remote(&doc, &mut sources, &opts.client).await {
+        eprintln!("{e}");
+        return ExitCode::from(2);
+    }
+    if let Some(e) = errors.first() {
+        eprintln!("{e}");
+        return ExitCode::from(2);
+    }
+
+    let ids: Vec<&str> = if workflows.is_empty() {
+        doc.workflows
+            .iter()
+            .map(|w| w.workflow_id.as_str())
+            .collect()
+    } else {
+        workflows.iter().map(String::as_str).collect()
+    };
+    let mut reports = Vec::new();
+    for id in ids {
+        let report = run_workflow(&doc, &sources, id, inputs.clone().into(), &opts).await;
+        if let Format::Text = format {
+            print_report(&report);
+        }
+        reports.push(report);
+    }
+    if let Format::Json = format {
+        match serde_json::to_string_pretty(&reports) {
+            Ok(json) => println!("{json}"),
+            Err(e) => eprintln!("failed to encode report: {e}"),
+        }
+    }
+    if reports.iter().all(|r| r.passed) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Downloads OpenAPI source descriptions given as http(s) URLs.
+async fn fetch_remote(
+    doc: &ArazzoDocument,
+    sources: &mut Sources,
+    client: &reqwest::Client,
+) -> Result<(), String> {
+    for sd in &doc.source_descriptions {
+        let is_openapi = matches!(sd.source_type, None | Some(SourceType::Openapi));
+        if !is_openapi || !(sd.url.starts_with("http://") || sd.url.starts_with("https://")) {
+            continue;
+        }
+        let fail = |e: String| format!("source description `{}` ({}): {e}", sd.name, sd.url);
+        let resp = client
+            .get(&sd.url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| fail(e.to_string()))?;
+        let text = resp.text().await.map_err(|e| fail(e.to_string()))?;
+        let value = serde_yaml_ng::from_str(&text).map_err(|e| fail(e.to_string()))?;
+        sources.insert(sd.name.clone(), value);
+    }
+    Ok(())
+}
+
+fn print_report(r: &WorkflowReport) {
+    let mark = |ok: bool| if ok { "✓" } else { "✗" };
+    println!("{} {}", mark(r.passed), r.workflow_id);
+    for s in &r.steps {
+        let request = match (&s.method, &s.url, s.status_code) {
+            (Some(m), Some(u), Some(c)) => format!(" {m} {u} → {c}"),
+            (Some(m), Some(u), None) => format!(" {m} {u}"),
+            _ => String::new(),
+        };
+        println!(
+            "  {} {}{request} ({} ms)",
+            mark(s.passed),
+            s.step_id,
+            s.duration_ms
+        );
+        for c in s.criteria.iter().filter(|c| !c.passed) {
+            match &c.error {
+                Some(e) => println!("      criterion `{}`: {e}", c.condition),
+                None => println!("      criterion failed: {}", c.condition),
+            }
+        }
+        if let Some(e) = &s.error {
+            println!("      error: {e}");
+        }
+    }
+    if let Some(e) = &r.error {
+        println!("  error: {e}");
+    }
+    for (k, v) in &r.outputs {
+        println!("  output {k} = {v}");
     }
 }
 

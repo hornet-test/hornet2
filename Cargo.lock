@@ -499,8 +499,12 @@ version = "0.2.0-dev"
 dependencies = [
  "clap",
  "hornet-core",
+ "reqwest",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]
