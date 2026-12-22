@@ -50,6 +50,9 @@ struct Response {
 struct Expect {
     passed: bool,
     steps: IndexMap<String, bool>,
+    /// Step ids in the order they ran, when a step runs more than once or
+    /// steps are skipped.
+    attempts: Option<Vec<String>>,
     #[serde(default)]
     outputs: IndexMap<String, Value>,
 }
@@ -79,7 +82,11 @@ async fn run_case(file: &Path) -> Result<(), String> {
             Some(v) => resp.set_body_json(v),
             None => resp,
         };
-        mock.respond_with(resp).expect(1).mount(&server).await;
+        mock.respond_with(resp)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
     }
 
     let (sources, errors) = Sources::load_files(&case.arazzo, file.parent().unwrap());
@@ -95,6 +102,18 @@ async fn run_case(file: &Path) -> Result<(), String> {
         .iter()
         .map(|s| (s.step_id.clone(), s.passed))
         .collect();
+    let attempts: Vec<String> = report.steps.iter().map(|s| s.step_id.clone()).collect();
+    if case
+        .expect
+        .attempts
+        .as_ref()
+        .is_some_and(|a| *a != attempts)
+    {
+        return Err(format!(
+            "expected attempts {:?}, got {attempts:?}",
+            case.expect.attempts
+        ));
+    }
     if report.passed != case.expect.passed
         || steps != case.expect.steps
         || report.outputs != case.expect.outputs

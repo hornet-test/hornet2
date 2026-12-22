@@ -1,0 +1,58 @@
+# A step with workflowId runs that workflow; its parameters become the
+# workflow's inputs and its outputs are read through
+# $workflows.<id>.outputs. A success action with workflowId transfers to
+# that workflow, which ends the current one.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: lookup
+      inputs:
+        type: object
+        properties:
+          id: { type: string }
+      steps:
+        - stepId: get
+          operationId: getPet
+          parameters:
+            - { name: petId, in: path, value: $inputs.id }
+          outputs:
+            name: $response.body#/name
+      outputs:
+        name: $steps.get.outputs.name
+    - workflowId: cleanup
+      steps:
+        - stepId: delete
+          operationId: deletePet
+          parameters:
+            - { name: petId, in: path, value: "5" }
+          successCriteria:
+            - condition: $statusCode == 204
+    - workflowId: main
+      steps:
+        - stepId: find
+          workflowId: lookup
+          parameters:
+            - { name: id, value: $inputs.petId }
+          outputs:
+            name: $workflows.lookup.outputs.name
+          onSuccess:
+            - { name: tidy, type: goto, workflowId: cleanup }
+        - stepId: unreachable
+          operationId: listPets
+      outputs:
+        name: $steps.find.outputs.name
+workflowId: main
+inputs: { petId: "5" }
+exchanges:
+  - request: { method: GET, path: /pets/5 }
+    response: { status: 200, body: { name: Rex } }
+  - request: { method: DELETE, path: /pets/5 }
+    response: { status: 204 }
+expect:
+  passed: true
+  attempts: [find]
+  steps: { find: true }
+  outputs: { name: Rex }

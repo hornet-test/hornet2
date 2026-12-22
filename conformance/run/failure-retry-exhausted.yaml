@@ -1,0 +1,26 @@
+# When retryLimit is used up, or no failure action's criteria pass, the
+# step's failure ends the workflow as failed.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: poll
+      steps:
+        - stepId: list
+          operationId: listPets
+          successCriteria:
+            - condition: $statusCode == 200
+          onFailure:
+            - { name: retry-once, type: retry, retryAfter: 0, retryLimit: 1 }
+workflowId: poll
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 500 }
+  - request: { method: GET, path: /pets }
+    response: { status: 500 }
+expect:
+  passed: false
+  attempts: [list, list]
+  steps: { list: false }
