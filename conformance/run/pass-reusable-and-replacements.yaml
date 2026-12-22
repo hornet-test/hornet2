@@ -1,0 +1,62 @@
+# Reusable parameters with a value override (Reusable Object), cookie
+# parameters joined into one Cookie header, a `querystring` parameter
+# (Arazzo 1.1.0) sent as the whole query, payload replacements by JSON
+# Pointer (Payload Replacement Object) and a jsonpath Selector Object output.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  components:
+    parameters:
+      session: { name: session, in: cookie, value: default }
+  workflows:
+    - workflowId: create-and-list
+      parameters:
+        - { name: theme, in: cookie, value: dark }
+      steps:
+        - stepId: create
+          operationId: createPet
+          timeout: 5000
+          parameters:
+            - { reference: $components.parameters.session, value: abc }
+          requestBody:
+            payload: { name: placeholder, owner: { id: 0 } }
+            replacements:
+              - { target: /name, value: Tama }
+              - { target: /owner/id, value: 42 }
+          successCriteria:
+            - condition: $statusCode == 201
+        - stepId: list
+          operationId: listPets
+          parameters:
+            - { name: q, in: querystring, value: "limit=2&sort=name" }
+          outputs:
+            names:
+              context: $response.body
+              selector: $[*].name
+              type: jsonpath
+            first:
+              context: $response.body
+              selector: $[0].name
+              type: { type: jsonpath, version: rfc9535 }
+      outputs:
+        names: $steps.list.outputs.names
+        first: $steps.list.outputs.first
+workflowId: create-and-list
+exchanges:
+  - request:
+      method: POST
+      path: /pets
+      headers: { cookie: session=abc; theme=dark }
+      body: { name: Tama, owner: { id: 42 } }
+    response: { status: 201 }
+  - request:
+      method: GET
+      path: /pets
+      query: { limit: "2", sort: name }
+    response: { status: 200, headers: { x-total: "2" }, body: [{ name: Tama }, { name: Rex }] }
+expect:
+  passed: true
+  steps: { create: true, list: true }
+  outputs: { names: [Tama, Rex], first: Tama }

@@ -33,6 +33,15 @@ and `operationPath`) resolve to an operation in the OpenAPI sources next to
 `cases.yaml`. Each case gives the expected source, method, path template and
 server URL, or the kind of error resolution must fail with.
 
+## run/
+
+One workflow run per file: an Arazzo description (`arazzo`), the workflow
+and inputs to run, the HTTP exchanges a mock server answers (`exchanges`,
+each request must arrive exactly once) and the expected result: whether the
+workflow passed, which steps ran and passed, and the workflow outputs.
+Sources resolve relative to the case file; every server URL is replaced by
+the mock server's.
+
 ## Running
 
 ```bash

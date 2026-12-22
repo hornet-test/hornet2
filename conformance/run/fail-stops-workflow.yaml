@@ -1,0 +1,25 @@
+# A step whose successCriteria fail ends the workflow as failed when the
+# step has no onFailure actions; later steps do not run.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: list-then-delete
+      steps:
+        - stepId: list
+          operationId: listPets
+          successCriteria:
+            - condition: $statusCode == 200
+        - stepId: delete
+          operationId: deletePet
+          parameters:
+            - { name: petId, in: path, value: "1" }
+workflowId: list-then-delete
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 503, body: unavailable }
+expect:
+  passed: false
+  steps: { list: false }
