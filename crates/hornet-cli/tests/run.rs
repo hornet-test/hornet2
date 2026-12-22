@@ -118,3 +118,46 @@ fn unusable_files_exit_two() {
     let (ok, _, err) = hornet(&["run", &bad, "-i", "novalue"]);
     assert!(!ok && err.contains("name=value"), "{err}");
 }
+
+#[tokio::test]
+async fn downloads_remote_sources() {
+    let server = server().await;
+    let openapi = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/resolve/petstore.openapi.yaml"),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/openapi.yaml"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(openapi))
+        .mount(&server)
+        .await;
+    let src = |url: &str| {
+        format!(
+            "arazzo: 1.1.0\ninfo: {{title: t, version: '1'}}\nsourceDescriptions:\n  - {{name: petstore, url: '{url}'}}\nworkflows:\n  - workflowId: w\n    steps:\n      - stepId: get\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: '1'}}]\n"
+        )
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ok_file = dir.join("run-remote.yaml");
+    std::fs::write(&ok_file, src(&format!("{}/openapi.yaml", server.uri()))).unwrap();
+    let (ok, out, err) = hornet(&[
+        "run",
+        ok_file.to_str().unwrap(),
+        "--base-url",
+        &server.uri(),
+    ]);
+    assert!(ok, "{out}{err}");
+
+    let missing = dir.join("run-remote-missing.yaml");
+    std::fs::write(&missing, src(&format!("{}/nope.yaml", server.uri()))).unwrap();
+    let (ok, _, err) = hornet(&["run", missing.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("source description `petstore`"),
+        "{err}"
+    );
+
+    let local_missing = dir.join("run-local-missing.yaml");
+    std::fs::write(&local_missing, src("does-not-exist.yaml")).unwrap();
+    let (ok, _, err) = hornet(&["run", local_missing.to_str().unwrap()]);
+    assert!(!ok && err.contains("does-not-exist.yaml"), "{err}");
+}
