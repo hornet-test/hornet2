@@ -41,8 +41,9 @@ hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --
 
 - OpenAPI の operationId / operationPath を解決し、パラメーター・リクエストボディを実行時式で組み立てて送信
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
-- 失敗したステップでワークフローを終了。終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
-- onSuccess / onFailure（goto・retry）、ネストしたワークフロー、JUnit・HAR 出力はこれから
+- 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
+- onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
+- JUnit・HAR 出力はこれから
 
 検査項目ごとのテストケースは [conformance/](conformance/) にあります。
 
