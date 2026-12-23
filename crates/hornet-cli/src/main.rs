@@ -147,7 +147,7 @@ async fn run(
     for id in ids {
         let report = run_workflow(&doc, &sources, id, inputs.clone().into(), &opts).await;
         if let Format::Text = format {
-            print_report(&report);
+            print_report(&report, "");
         }
         reports.push(report);
     }
@@ -189,9 +189,9 @@ async fn fetch_remote(
     Ok(())
 }
 
-fn print_report(r: &WorkflowReport) {
+fn print_report(r: &WorkflowReport, indent: &str) {
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
-    println!("{} {}", mark(r.passed), r.workflow_id);
+    println!("{indent}{} {}", mark(r.passed), r.workflow_id);
     for s in &r.steps {
         let request = match (&s.method, &s.url, s.status_code) {
             (Some(m), Some(u), Some(c)) => format!(" {m} {u} → {c}"),
@@ -199,26 +199,33 @@ fn print_report(r: &WorkflowReport) {
             _ => String::new(),
         };
         println!(
-            "  {} {}{request} ({} ms)",
+            "{indent}  {} {}{request} ({} ms)",
             mark(s.passed),
             s.step_id,
             s.duration_ms
         );
+        if let Some(w) = &s.workflow {
+            print_report(w, &format!("{indent}    "));
+        }
         for c in s.criteria.iter().filter(|c| !c.passed) {
             match &c.error {
-                Some(e) => println!("      criterion `{}`: {e}", c.condition),
-                None => println!("      criterion failed: {}", c.condition),
+                Some(e) => println!("{indent}      criterion `{}`: {e}", c.condition),
+                None => println!("{indent}      criterion failed: {}", c.condition),
             }
         }
         if let Some(e) = &s.error {
-            println!("      error: {e}");
+            println!("{indent}      error: {e}");
         }
     }
+    if let Some(t) = &r.transferred_to {
+        println!("{indent}  → goto workflow {}", t.workflow_id);
+        print_report(t, &format!("{indent}    "));
+    }
     if let Some(e) = &r.error {
-        println!("  error: {e}");
+        println!("{indent}  error: {e}");
     }
     for (k, v) in &r.outputs {
-        println!("  output {k} = {v}");
+        println!("{indent}  output {k} = {v}");
     }
 }
 

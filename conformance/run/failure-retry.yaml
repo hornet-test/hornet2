@@ -1,0 +1,38 @@
+# onFailure `retry` (Failure Action Object): the step runs again after
+# retryAfter seconds, at most retryLimit more times, while the action's
+# criteria pass. A Reusable Object can point to components.failureActions.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  components:
+    failureActions:
+      retry-unavailable:
+        name: retry-unavailable
+        type: retry
+        retryAfter: 0
+        retryLimit: 3
+        criteria:
+          - { condition: $statusCode == 503 }
+  workflows:
+    - workflowId: poll
+      steps:
+        - stepId: list
+          operationId: listPets
+          successCriteria:
+            - condition: $statusCode == 200
+          onFailure:
+            - reference: $components.failureActions.retry-unavailable
+workflowId: poll
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 503 }
+  - request: { method: GET, path: /pets }
+    response: { status: 503 }
+  - request: { method: GET, path: /pets }
+    response: { status: 200, body: [] }
+expect:
+  passed: true
+  attempts: [list, list, list]
+  steps: { list: true }

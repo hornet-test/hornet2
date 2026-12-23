@@ -3,23 +3,26 @@
 //! Each step's operation is resolved against the loaded sources, its
 //! parameters and request body are resolved against the [`Runtime`], the
 //! request is sent and the response is checked with the step's
-//! `successCriteria`. The workflow stops at the first step that fails.
-//! Success and failure actions, retries and nested workflows come later.
+//! `successCriteria`. Then the step's (or workflow's) success or failure
+//! actions decide what runs next: the next step, a `goto` target, a retry
+//! or the end. A step with `workflowId` runs that workflow.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use reqwest::Url;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
 use crate::model::{
-    ArazzoDocument, Components, OrReusable, OutputValue, Parameter, ParameterLocation, Step,
-    Workflow,
+    ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
+    OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
 };
 use crate::openapi::Sources;
-use crate::runtime::{MessageData, Runtime, to_text};
+use crate::runtime::{MessageData, Runtime, WorkflowValues, to_text};
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -43,6 +46,9 @@ pub struct StepReport {
     pub duration_ms: u64,
     pub criteria: Vec<CriterionResult>,
     pub outputs: IndexMap<String, Value>,
+    /// The run of the workflow a `workflowId` step calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<Box<WorkflowReport>>,
     /// Why the step could not run or its outputs could not be computed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -55,9 +61,18 @@ pub struct WorkflowReport {
     pub passed: bool,
     pub steps: Vec<StepReport>,
     pub outputs: IndexMap<String, Value>,
+    /// The workflow a `goto` action handed control to; its result is this
+    /// workflow's result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transferred_to: Option<Box<WorkflowReport>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+/// Upper bound on step runs in one workflow, so `goto` loops terminate.
+const MAX_STEP_RUNS: usize = 1000;
+/// Upper bound on nested workflow calls.
+const MAX_DEPTH: usize = 16;
 
 /// Runs one workflow with the given inputs (a JSON object).
 pub async fn run_workflow(
@@ -67,28 +82,129 @@ pub async fn run_workflow(
     inputs: Value,
     opts: &RunOptions,
 ) -> WorkflowReport {
-    let mut report = WorkflowReport {
-        workflow_id: workflow_id.to_string(),
-        passed: false,
-        steps: Vec::new(),
-        outputs: IndexMap::new(),
-        error: None,
-    };
-    let Some(workflow) = doc.workflow(workflow_id) else {
-        report.error = Some(format!("no workflow with workflowId `{workflow_id}`"));
-        return report;
-    };
-    let mut rt = Runtime {
-        inputs,
-        source_descriptions: doc
-            .source_descriptions
-            .iter()
-            .map(|s| (s.name.clone(), s.url.clone()))
-            .collect(),
-        ..Runtime::default()
-    };
-    let components = doc.components.as_ref();
-    for step in &workflow.steps {
+    let ctx = Ctx { doc, sources, opts };
+    ctx.workflow(workflow_id.to_string(), inputs, 0).await
+}
+
+struct Ctx<'a> {
+    doc: &'a ArazzoDocument,
+    sources: &'a Sources,
+    opts: &'a RunOptions,
+}
+
+/// What happens after a step ran.
+enum Next {
+    Step(usize),
+    End {
+        passed: bool,
+    },
+    Transfer(String),
+    Retry {
+        after: f64,
+        workflow: Option<String>,
+    },
+}
+
+impl<'a> Ctx<'a> {
+    fn workflow(
+        &'a self,
+        workflow_id: String,
+        inputs: Value,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = WorkflowReport> + 'a>> {
+        Box::pin(async move {
+            let mut report = WorkflowReport {
+                workflow_id: workflow_id.clone(),
+                passed: false,
+                steps: Vec::new(),
+                outputs: IndexMap::new(),
+                transferred_to: None,
+                error: None,
+            };
+            let Some(workflow) = self.doc.workflow(&workflow_id) else {
+                report.error = Some(format!("no workflow with workflowId `{workflow_id}`"));
+                return report;
+            };
+            if depth > MAX_DEPTH {
+                report.error = Some(format!("workflows nest deeper than {MAX_DEPTH} levels"));
+                return report;
+            }
+            let mut rt = Runtime {
+                inputs,
+                source_descriptions: self
+                    .doc
+                    .source_descriptions
+                    .iter()
+                    .map(|s| (s.name.clone(), s.url.clone()))
+                    .collect(),
+                ..Runtime::default()
+            };
+            let mut index = 0;
+            let mut retries: IndexMap<usize, u64> = IndexMap::new();
+            let passed = loop {
+                let Some(step) = workflow.steps.get(index) else {
+                    break true;
+                };
+                if report.steps.len() >= MAX_STEP_RUNS {
+                    report.error = Some(format!("stopped after {MAX_STEP_RUNS} step runs"));
+                    return report;
+                }
+                let sr = self.step(workflow, step, &mut rt, depth).await;
+                let passed = sr.passed;
+                report.steps.push(sr);
+                let next = match self.next(workflow, step, index, passed, &rt, &mut retries) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        report.error = Some(e);
+                        return report;
+                    }
+                };
+                match next {
+                    Next::Step(i) => index = i,
+                    Next::End { passed } => break passed,
+                    Next::Transfer(id) => {
+                        let target = self.workflow(id, json!({}), depth + 1).await;
+                        let passed = target.passed;
+                        report.transferred_to = Some(Box::new(target));
+                        break passed;
+                    }
+                    Next::Retry { after, workflow } => {
+                        if let Some(id) = workflow {
+                            let w = self.workflow(id.clone(), json!({}), depth + 1).await;
+                            rt.workflows.insert(id, values(&w));
+                        }
+                        if after > 0.0 {
+                            tokio::time::sleep(Duration::from_secs_f64(after)).await;
+                        }
+                    }
+                }
+            };
+            if !passed {
+                return report;
+            }
+            for (name, value) in &workflow.outputs {
+                match output(value, &rt) {
+                    Ok(v) => {
+                        report.outputs.insert(name.clone(), v);
+                    }
+                    Err(e) => {
+                        report.error = Some(format!("output `{name}`: {e}"));
+                        return report;
+                    }
+                }
+            }
+            report.passed = true;
+            report
+        })
+    }
+
+    async fn step(
+        &self,
+        workflow: &Workflow,
+        step: &Step,
+        rt: &mut Runtime,
+        depth: usize,
+    ) -> StepReport {
         let started = Instant::now();
         let mut sr = StepReport {
             step_id: step.step_id.clone(),
@@ -99,34 +215,181 @@ pub async fn run_workflow(
             duration_ms: 0,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
+            workflow: None,
             error: None,
         };
-        let result = run_step(workflow, step, components, sources, opts, &mut rt, &mut sr).await;
+        let components = self.doc.components.as_ref();
+        let result = match (step.targets().len(), &step.workflow_id) {
+            (1, Some(id)) => {
+                self.workflow_step(workflow, step, id, rt, depth, &mut sr)
+                    .await
+            }
+            _ => {
+                run_step(
+                    workflow,
+                    step,
+                    components,
+                    self.sources,
+                    self.opts,
+                    rt,
+                    &mut sr,
+                )
+                .await
+            }
+        };
         sr.duration_ms = started.elapsed().as_millis() as u64;
         if let Err(e) = result {
             sr.error = Some(e);
         }
-        sr.passed = sr.error.is_none() && criteria::all_passed(&sr.criteria);
+        let nested_ok = sr.workflow.as_ref().is_none_or(|w| w.passed);
+        sr.passed = sr.error.is_none() && nested_ok && criteria::all_passed(&sr.criteria);
         rt.steps.insert(step.step_id.clone(), sr.outputs.clone());
-        let passed = sr.passed;
-        report.steps.push(sr);
-        if !passed {
-            return report;
+        sr
+    }
+
+    async fn workflow_step(
+        &self,
+        workflow: &Workflow,
+        step: &Step,
+        id: &str,
+        rt: &mut Runtime,
+        depth: usize,
+        sr: &mut StepReport,
+    ) -> Result<(), String> {
+        let mut inputs = serde_json::Map::new();
+        for p in parameters(workflow, step, self.doc.components.as_ref())? {
+            inputs.insert(p.name, rt.resolve(&p.value).map_err(|e| e.to_string())?);
+        }
+        let nested = self
+            .workflow(id.to_string(), Value::Object(inputs), depth + 1)
+            .await;
+        rt.workflows.insert(id.to_string(), values(&nested));
+        rt.outputs = nested.outputs.clone();
+        sr.workflow = Some(Box::new(nested));
+        sr.criteria = criteria::evaluate_all(&step.success_criteria, rt);
+        step_outputs(step, rt, sr)
+    }
+
+    /// Picks the action that applies after a step: the step's own actions
+    /// first, then the workflow's, skipping workflow actions the step
+    /// overrides by name.
+    fn next(
+        &self,
+        workflow: &Workflow,
+        step: &Step,
+        index: usize,
+        passed: bool,
+        rt: &Runtime,
+        retries: &mut IndexMap<usize, u64>,
+    ) -> Result<Next, String> {
+        let goto = |step_id: &Option<String>, workflow_id: &Option<String>| {
+            if let Some(id) = workflow_id {
+                return Ok(Next::Transfer(id.clone()));
+            }
+            let id = step_id
+                .as_deref()
+                .ok_or("goto action needs stepId or workflowId")?;
+            workflow
+                .steps
+                .iter()
+                .position(|s| s.step_id == id)
+                .map(Next::Step)
+                .ok_or_else(|| format!("goto: no step `{id}`"))
+        };
+        let components = self.doc.components.as_ref();
+        if passed {
+            let actions = actions(&step.on_success, &workflow.success_actions, |r| {
+                let name = r.strip_prefix("$components.successActions.")?;
+                components?.success_actions.get(name).cloned()
+            })?;
+            let Some(a) = actions.into_iter().find(|a| applies(&a.criteria, rt)) else {
+                return Ok(Next::Step(index + 1));
+            };
+            return match a.action_type {
+                SuccessActionType::End => Ok(Next::End { passed: true }),
+                SuccessActionType::Goto => goto(&a.step_id, &a.workflow_id),
+            };
+        }
+        let actions = actions(&step.on_failure, &workflow.failure_actions, |r| {
+            let name = r.strip_prefix("$components.failureActions.")?;
+            components?.failure_actions.get(name).cloned()
+        })?;
+        let Some(a) = actions.into_iter().find(|a| applies(&a.criteria, rt)) else {
+            return Ok(Next::End { passed: false });
+        };
+        match a.action_type {
+            FailureActionType::End => Ok(Next::End { passed: false }),
+            FailureActionType::Goto => goto(&a.step_id, &a.workflow_id),
+            FailureActionType::Retry => {
+                let used = retries.entry(index).or_insert(0);
+                if *used >= a.retry_limit.unwrap_or(1) {
+                    return Ok(Next::End { passed: false });
+                }
+                *used += 1;
+                Ok(Next::Retry {
+                    after: a.retry_after.unwrap_or(0.0),
+                    workflow: a.workflow_id.clone(),
+                })
+            }
         }
     }
-    for (name, value) in &workflow.outputs {
-        match output(value, &rt) {
-            Ok(v) => {
-                report.outputs.insert(name.clone(), v);
-            }
-            Err(e) => {
-                report.error = Some(format!("output `{name}`: {e}"));
-                return report;
-            }
+}
+
+trait Named {
+    fn name(&self) -> &str;
+}
+impl Named for SuccessAction {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for FailureAction {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Step actions followed by the workflow actions the step does not
+/// override, with Reusable Objects resolved by `lookup`.
+fn actions<T: Clone + Named>(
+    step: &[OrReusable<T>],
+    workflow: &[OrReusable<T>],
+    lookup: impl Fn(&str) -> Option<T>,
+) -> Result<Vec<T>, String> {
+    let resolve = |a: &OrReusable<T>| match a {
+        OrReusable::Inline(a) => Ok(a.clone()),
+        OrReusable::Reusable(r) => {
+            lookup(&r.reference).ok_or_else(|| format!("unknown component `{}`", r.reference))
+        }
+    };
+    let mut out: Vec<T> = step.iter().map(resolve).collect::<Result<_, _>>()?;
+    for a in workflow {
+        let a = resolve(a)?;
+        if !out.iter().any(|b| b.name() == a.name()) {
+            out.push(a);
         }
     }
-    report.passed = true;
-    report
+    Ok(out)
+}
+
+fn applies(criteria: &[Criterion], rt: &Runtime) -> bool {
+    criteria::all_passed(&criteria::evaluate_all(criteria, rt))
+}
+
+fn values(report: &WorkflowReport) -> WorkflowValues {
+    WorkflowValues {
+        inputs: IndexMap::new(),
+        outputs: report.outputs.clone(),
+    }
+}
+
+fn step_outputs(step: &Step, rt: &mut Runtime, sr: &mut StepReport) -> Result<(), String> {
+    for (name, value) in &step.outputs {
+        let v = output(value, rt).map_err(|e| format!("output `{name}`: {e}"))?;
+        rt.outputs.insert(name.clone(), v.clone());
+        sr.outputs.insert(name.clone(), v);
+    }
+    Ok(())
 }
 
 async fn run_step(
@@ -252,12 +515,7 @@ async fn run_step(
     rt.outputs.clear();
 
     sr.criteria = criteria::evaluate_all(&step.success_criteria, rt);
-    for (name, value) in &step.outputs {
-        let v = output(value, rt).map_err(|e| format!("output `{name}`: {e}"))?;
-        rt.outputs.insert(name.clone(), v.clone());
-        sr.outputs.insert(name.clone(), v);
-    }
-    Ok(())
+    step_outputs(step, rt, sr)
 }
 
 /// The step's parameters with the workflow's added; a step parameter wins
@@ -433,6 +691,45 @@ mod tests {
         )
         .await;
         assert!(!r.passed && missing.error.unwrap().contains("`zz`"));
+    }
+
+    #[tokio::test]
+    async fn reports_broken_flows() {
+        let base = Some("http://127.0.0.1:9".to_string());
+        let cases = [
+            (
+                "      - {stepId: a, operationId: t, onFailure: [{name: g, type: goto}]}\n",
+                "needs stepId or workflowId",
+            ),
+            (
+                "      - {stepId: a, operationId: t, onFailure: [{name: g, type: goto, stepId: zz}]}\n",
+                "no step `zz`",
+            ),
+            (
+                "      - {stepId: a, operationId: t, onFailure: [{reference: $components.failureActions.x}]}\n",
+                "unknown component",
+            ),
+            (
+                "      - {stepId: a, operationId: t, onFailure: [{name: g, type: goto, stepId: a}]}\n",
+                "stopped after 1000",
+            ),
+            ("      - {stepId: a, workflowId: w}\n", ""),
+        ];
+        for (steps, want) in cases {
+            let r = run_yaml(steps, base.clone()).await;
+            assert!(!r.passed);
+            let mut deepest = &r;
+            while let Some(w) = deepest.steps.last().and_then(|s| s.workflow.as_deref()) {
+                deepest = w;
+            }
+            let err = deepest.error.clone().unwrap_or_default();
+            let want = if want.is_empty() { "nest deeper" } else { want };
+            assert!(err.contains(want), "{want}: {err}");
+        }
+        let steps = "      - {stepId: a, operationId: t, onFailure: [{name: r, type: retry, retryAfter: 0.01, workflowId: zz}, {name: e, type: end}]}\n";
+        let r = run_yaml(steps, base).await;
+        assert_eq!(r.steps.len(), 2);
+        assert!(!r.passed);
     }
 
     #[tokio::test]

@@ -161,3 +161,29 @@ async fn downloads_remote_sources() {
     let (ok, _, err) = hornet(&["run", local_missing.to_str().unwrap()]);
     assert!(!ok && err.contains("does-not-exist.yaml"), "{err}");
 }
+
+#[tokio::test]
+async fn prints_nested_and_transferred_workflows() {
+    let server = server().await;
+    let openapi = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/resolve/petstore.openapi.yaml")
+        .canonicalize()
+        .unwrap();
+    let src = format!(
+        "arazzo: 1.1.0\ninfo: {{title: t, version: '1'}}\nsourceDescriptions:\n  - {{name: petstore, url: '{}'}}\nworkflows:\n  - workflowId: inner\n    steps:\n      - stepId: get\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: '1'}}]\n  - workflowId: outer\n    steps:\n      - stepId: call\n        workflowId: inner\n        onSuccess: [{{name: next, type: goto, workflowId: inner}}]\n",
+        openapi.display()
+    );
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-nested.yaml");
+    std::fs::write(&file, src).unwrap();
+    let (ok, out, err) = hornet(&[
+        "run",
+        file.to_str().unwrap(),
+        "-w",
+        "outer",
+        "--base-url",
+        &server.uri(),
+    ]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("    ✓ inner"), "{out}");
+    assert!(out.contains("→ goto workflow inner"), "{out}");
+}

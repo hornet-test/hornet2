@@ -1,0 +1,49 @@
+# onSuccess actions (Arazzo 1.1.0, Success Action Object): the first action
+# whose criteria pass applies. `goto` jumps to another step and `end` ends
+# the workflow. Workflow-level successActions apply to every step after the
+# step's own actions.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: branch
+      successActions:
+        - { name: done, type: end, criteria: [{ condition: $response.body#/name == 'Rex' }] }
+      steps:
+        - stepId: list
+          operationId: listPets
+          outputs:
+            first: $response.body#/0/id
+          onSuccess:
+            - name: has-pets
+              type: goto
+              stepId: fetch
+              criteria:
+                - { condition: $response.body#/0/id != null }
+        - stepId: create
+          operationId: createPet
+        - stepId: fetch
+          operationId: getPet
+          parameters:
+            - { name: petId, in: path, value: $steps.list.outputs.first }
+          outputs:
+            name: $response.body#/name
+        - stepId: unreachable
+          operationId: deletePet
+          parameters:
+            - { name: petId, in: path, value: "1" }
+      outputs:
+        fetched: $steps.fetch.outputs.name
+workflowId: branch
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 200, body: [{ id: 3 }] }
+  - request: { method: GET, path: /pets/3 }
+    response: { status: 200, body: { name: Rex } }
+expect:
+  passed: true
+  attempts: [list, fetch]
+  steps: { list: true, fetch: true }
+  outputs: { fetched: Rex }

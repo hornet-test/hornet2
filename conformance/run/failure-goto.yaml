@@ -1,0 +1,38 @@
+# onFailure `goto` hands a failed step to another step. The failure counts
+# as handled: the workflow passes if the steps after the jump pass.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: get-or-create
+      steps:
+        - stepId: get
+          operationId: getPet
+          parameters:
+            - { name: petId, in: path, value: "9" }
+          successCriteria:
+            - condition: $statusCode == 200
+          onSuccess:
+            - { name: found, type: end }
+          onFailure:
+            - name: missing
+              type: goto
+              stepId: create
+              criteria:
+                - { condition: $statusCode == 404 }
+        - stepId: create
+          operationId: createPet
+          successCriteria:
+            - condition: $statusCode == 201
+workflowId: get-or-create
+exchanges:
+  - request: { method: GET, path: /pets/9 }
+    response: { status: 404 }
+  - request: { method: POST, path: /pets }
+    response: { status: 201 }
+expect:
+  passed: true
+  attempts: [get, create]
+  steps: { get: false, create: true }
