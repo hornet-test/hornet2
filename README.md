@@ -50,6 +50,46 @@ hornet run my-workflows.arazzo.yaml --format junit > report.xml
 
 検査項目ごとのテストケースは [conformance/](conformance/) にあります。
 
+## GitHub Actions で使う
+
+リポジトリのルートが composite action になっているので、別のリポジトリから
+`uses: hornet-test/hornet2@main` で `hornet run` を実行できます。
+リリースはまだないため、バージョンタグではなく `@main` を指定します。
+
+```yaml
+- uses: actions/checkout@v4
+- uses: hornet-test/hornet2@main
+  with:
+    file: workflows/petstore.arazzo.yaml
+    workflows: |
+      get-pet
+    inputs: |
+      id=1
+      tags=["a", "b"]
+    base-url: http://localhost:8080
+    junit: report.xml
+```
+
+初回はアクションのチェックアウトから `cargo install --locked` で hornet を
+ソースからビルドします（Linux / macOS 対応）。ビルドしたバイナリは
+`actions/cache` に保存され、OS・アーキテクチャ・ビルドに影響するソースの
+ハッシュが変わらない限り再利用されます。
+
+| 入力 | 必須 | 内容 |
+| --- | --- | --- |
+| `file` | はい | 実行する Arazzo ファイル |
+| `workflows` | | 実行する workflowId。1 行に 1 つ。省略すると全ワークフロー |
+| `inputs` | | ワークフロー入力。1 行に 1 つ `name=value`（値に空白や `=` を含められます） |
+| `base-url` | | すべてのリクエストの送り先 URL |
+| `junit` | | JUnit XML の出力先 |
+
+CLI でも `hornet run my-workflows.arazzo.yaml --junit report.xml` のように
+`--junit` を指定すると、標準出力の形式（テキスト、`--format json`、
+`--format junit`）はそのままに、指定したファイルへ JUnit XML を書き出します。
+ワークフローが失敗してもファイルは書き出され、終了コードは 0 / 1 のままです。
+ファイルを書けないときはエラーを stderr に出して終了コード 2 で終わります。
+1 回の実行でログとレポートの両方が得られます。
+
 ## 開発
 
 ```bash

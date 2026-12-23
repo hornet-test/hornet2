@@ -34,3 +34,120 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: rust
           files: lcov.info
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare fixtures and mock server
+        run: |
+          dir="$RUNNER_TEMP/hornet-ci"
+          mkdir -p "$dir"
+          cat > "$dir/openapi.yaml" <<'YAML'
+          openapi: 3.1.0
+          info:
+            title: mock
+            version: "1.0.0"
+          paths:
+            /pets/{petId}:
+              get:
+                operationId: getPet
+                parameters:
+                  - name: petId
+                    in: path
+                    required: true
+                    schema:
+                      type: string
+                responses:
+                  "200":
+                    description: ok
+          YAML
+          cat > "$dir/arazzo.yaml" <<'YAML'
+          arazzo: 1.1.0
+          info:
+            title: mock
+            version: "1.0.0"
+          sourceDescriptions:
+            - name: mock
+              url: ./openapi.yaml
+          workflows:
+            - workflowId: get-pet
+              inputs:
+                type: object
+                properties:
+                  id:
+                    type: string
+              steps:
+                - stepId: get
+                  operationId: getPet
+                  parameters:
+                    - name: petId
+                      in: path
+                      value: $inputs.id
+                  successCriteria:
+                    - condition: $statusCode == 200
+          YAML
+          cat > "$dir/mock.py" <<'PY'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  ok = self.path == "/pets/1"
+                  self.send_response(200 if ok else 404)
+                  self.send_header("Content-Type", "application/json")
+                  self.end_headers()
+                  self.wfile.write(b'{"name":"Rex"}' if ok else b'{}')
+
+              def log_message(self, *args):
+                  pass
+
+          HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+          PY
+          python3 "$dir/mock.py" > "$dir/mock.log" 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS http://127.0.0.1:8765/pets/1 > /dev/null; then
+              break
+            fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:8765/pets/1 > /dev/null
+
+      - name: Run hornet (passing)
+        uses: ./
+        with:
+          file: ${{ runner.temp }}/hornet-ci/arazzo.yaml
+          workflows: |
+            get-pet
+          inputs: |
+            id=1
+          base-url: http://127.0.0.1:8765
+          junit: ${{ runner.temp }}/hornet-ci/junit.xml
+
+      - name: Check JUnit report
+        run: |
+          junit="$RUNNER_TEMP/hornet-ci/junit.xml"
+          grep -q 'tests="1" failures="0"' "$junit"
+          grep -q '<testcase name="get" classname="get-pet"' "$junit"
+
+      - name: Run hornet (failing)
+        id: failing
+        continue-on-error: true
+        uses: ./
+        with:
+          file: ${{ runner.temp }}/hornet-ci/arazzo.yaml
+          workflows: |
+            get-pet
+          inputs: |
+            id=2
+          base-url: http://127.0.0.1:8765
+          junit: ${{ runner.temp }}/hornet-ci/junit-fail.xml
+
+      - name: Assert the failing run failed
+        run: |
+          if [ "${{ steps.failing.outcome }}" != "failure" ]; then
+            echo "expected the hornet step to fail, but it succeeded" >&2
+            exit 1
+          fi
+          junit="$RUNNER_TEMP/hornet-ci/junit-fail.xml"
+          test -f "$junit"
+          grep -q 'tests="1" failures="1"' "$junit"
