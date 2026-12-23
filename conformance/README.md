@@ -40,7 +40,8 @@ and inputs to run, the HTTP exchanges a mock server answers (`exchanges`,
 each request must arrive exactly once) and the expected result: whether the
 workflow passed, which steps passed (their last run), optionally the order
 in which steps ran (`attempts`, to check retries and jumps), and the
-workflow outputs. Exchanges with the same request are answered in order.
+workflow outputs. Exchanges with the same request are answered in order. An input whose
+value is `MOCK` is replaced by the mock server's URL.
 Sources resolve relative to the case file; every server URL is replaced by
 the mock server's.
 

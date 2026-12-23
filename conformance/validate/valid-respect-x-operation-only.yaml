@@ -1,0 +1,22 @@
+# Redocly Respect steps may call a URL with x-operation instead of an
+# operationId, operationPath or workflowId. Such a step has a target.
+arazzo: 1.1.0
+info:
+  title: Respect x-operation
+  version: 1.0.0
+sourceDescriptions:
+  - name: api
+    url: ./openapi.yaml
+workflows:
+  - workflowId: health
+    steps:
+      - stepId: ping
+        x-operation:
+          url: https://status.example.com/health
+          method: get
+        parameters:
+          - name: verbose
+            in: query
+            value: true
+        successCriteria:
+          - condition: $statusCode == 200

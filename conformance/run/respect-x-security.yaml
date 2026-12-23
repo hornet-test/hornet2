@@ -1,0 +1,54 @@
+# Redocly Respect's x-security on workflows and steps: each entry gives a
+# security scheme (inline `scheme`, or `schemeName` from the source's
+# components.securitySchemes) and `values`, which may be runtime
+# expressions. Workflow entries come first; a later entry that sets the
+# Authorization header wins.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: secured, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: secured, url: sources/secured.openapi.yaml }
+  workflows:
+    - workflowId: secured
+      inputs:
+        type: object
+        properties:
+          key: { type: string }
+          token: { type: string }
+      x-security:
+        - schemeName: apiKeyHeader
+          values: { apiKey: $inputs.key }
+      steps:
+        - stepId: basic
+          operationId: getReport
+          x-security:
+            - scheme: { type: http, scheme: basic }
+              values: { username: alice, password: s3cret }
+          successCriteria:
+            - condition: $statusCode == 200
+        - stepId: bearer
+          operationId: getReport
+          x-security:
+            - schemeName: $sourceDescriptions.secured.bearerAuth
+              values: { token: $inputs.token }
+            - scheme: { type: apiKey, in: query, name: api_key }
+              values: { apiKey: q-key }
+          successCriteria:
+            - condition: $statusCode == 200
+workflowId: secured
+inputs: { key: k-123, token: t-456 }
+exchanges:
+  - request:
+      method: GET
+      path: /report
+      headers: { x-api-key: k-123, authorization: Basic YWxpY2U6czNjcmV0 }
+    response: { status: 200 }
+  - request:
+      method: GET
+      path: /report
+      query: { api_key: q-key }
+      headers: { x-api-key: k-123, authorization: Bearer t-456 }
+    response: { status: 200 }
+expect:
+  passed: true
+  steps: { basic: true, bearer: true }

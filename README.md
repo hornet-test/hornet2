@@ -41,6 +41,8 @@ hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --
 
 - OpenAPI の operationId / operationPath を解決し、パラメーター・リクエストボディを実行時式で組み立てて送信
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
+- successCriteria がないステップは、ステータスコードが OpenAPI の responses に宣言されていれば成功（Respect と同じ。宣言がなければ 2xx）
+- Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
 - JUnit・HAR 出力はこれから

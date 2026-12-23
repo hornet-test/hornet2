@@ -95,7 +95,14 @@ async fn run_case(file: &Path) -> Result<(), String> {
         base_url: Some(server.uri()),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
     };
-    let inputs = case.inputs.unwrap_or(Value::Object(Default::default()));
+    let mut inputs = case.inputs.unwrap_or(Value::Object(Default::default()));
+    if let Some(map) = inputs.as_object_mut() {
+        for v in map.values_mut() {
+            if v == "MOCK" {
+                *v = Value::String(server.uri());
+            }
+        }
+    }
     let report = run_workflow(&case.arazzo, &sources, &case.workflow_id, inputs, &opts).await;
     let steps: IndexMap<String, bool> = report
         .steps
