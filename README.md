@@ -28,6 +28,7 @@ hornet validate my-workflows.arazzo.yaml
 hornet validate --format json --strict *.arazzo.yaml
 hornet run my-workflows.arazzo.yaml -i username=alice -i 'tags=["a"]'
 hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --format json
+hornet run my-workflows.arazzo.yaml --format junit > report.xml
 ```
 
 `hornet validate` は Arazzo 1.0.x / 1.1.x の文書を検査します。
@@ -45,7 +46,7 @@ hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
-- JUnit・HAR 出力はこれから
+- `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力はこれから
 
 検査項目ごとのテストケースは [conformance/](conformance/) にあります。
 

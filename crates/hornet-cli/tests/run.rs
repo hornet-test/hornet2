@@ -187,3 +187,72 @@ async fn prints_nested_and_transferred_workflows() {
     assert!(out.contains("    ✓ inner"), "{out}");
     assert!(out.contains("→ goto workflow inner"), "{out}");
 }
+
+#[tokio::test]
+async fn writes_junit_xml() {
+    let server = server().await;
+    let file = arazzo_file("run-junit.yaml");
+    let uri = server.uri();
+    let junit = |input: &str| {
+        hornet(&[
+            "run",
+            &file,
+            "--base-url",
+            &uri,
+            "-i",
+            input,
+            "--format",
+            "junit",
+        ])
+    };
+
+    let (ok, out, _) = junit("id=1");
+    assert!(ok);
+    assert!(out.starts_with("<?xml"), "{out}");
+    assert!(
+        out.contains(r#"<testsuites name="hornet" tests="1" failures="0""#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#"<testcase name="get" classname="get-pet""#),
+        "{out}"
+    );
+
+    let (ok, out, _) = junit("id=2");
+    assert!(!ok);
+    assert!(out.contains(r#"failures="1""#), "{out}");
+    assert!(out.contains("<failure message=\"output `name`"), "{out}");
+    assert!(out.contains("-&gt; 404"), "{out}");
+}
+
+#[tokio::test]
+async fn junit_notes_retries_and_workflow_errors() {
+    let server = server().await;
+    let openapi = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/resolve/petstore.openapi.yaml")
+        .canonicalize()
+        .unwrap();
+    let src = format!(
+        "arazzo: 1.1.0\ninfo: {{title: t, version: '1'}}\nsourceDescriptions:\n  - {{name: petstore, url: '{}'}}\nworkflows:\n  - workflowId: retry\n    steps:\n      - stepId: get\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: '2'}}]\n        onFailure: [{{name: r, type: retry, retryLimit: 1}}]\n  - workflowId: broken\n    steps:\n      - stepId: ok\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: '1'}}]\n    outputs:\n      missing: $inputs.nope\n  - workflowId: hop\n    steps:\n      - stepId: ok\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: '1'}}]\n        onSuccess: [{{name: g, type: goto, workflowId: retry}}]\n",
+        openapi.display()
+    );
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-junit-retry.yaml");
+    std::fs::write(&file, src).unwrap();
+    let (ok, out, err) = hornet(&[
+        "run",
+        file.to_str().unwrap(),
+        "--base-url",
+        &server.uri(),
+        "--format",
+        "junit",
+    ]);
+    assert!(!ok, "{out}{err}");
+    assert!(out.contains("<testcase name=\"(workflow)\""), "{out}");
+    assert!(out.contains("failed: GET"), "{out}");
+    assert!(out.contains("output `missing`"), "{out}");
+    assert!(out.contains("<testcase name=\"(goto retry)\""), "{out}");
+    assert!(
+        out.contains("<failure message=\"workflow `retry` failed\">"),
+        "{out}"
+    );
+}

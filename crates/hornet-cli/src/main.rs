@@ -1,3 +1,5 @@
+mod junit;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -46,8 +48,8 @@ enum Command {
         #[arg(long)]
         base_url: Option<String>,
         /// Output format.
-        #[arg(long, value_enum, default_value_t = Format::Text)]
-        format: Format,
+        #[arg(long, value_enum, default_value_t = RunFormat::Text)]
+        format: RunFormat,
     },
 }
 
@@ -61,6 +63,14 @@ fn parse_input(s: &str) -> Result<(String, serde_json::Value), String> {
 enum Format {
     Text,
     Json,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RunFormat {
+    Text,
+    Json,
+    /// JUnit XML, one test suite per workflow and one test case per step.
+    Junit,
 }
 
 #[derive(Serialize)]
@@ -104,7 +114,7 @@ async fn run(
     workflows: &[String],
     inputs: serde_json::Map<String, serde_json::Value>,
     base_url: Option<String>,
-    format: Format,
+    format: RunFormat,
 ) -> ExitCode {
     let doc = match load_file(file) {
         Ok(d) => d,
@@ -146,16 +156,18 @@ async fn run(
     let mut reports = Vec::new();
     for id in ids {
         let report = run_workflow(&doc, &sources, id, inputs.clone().into(), &opts).await;
-        if let Format::Text = format {
+        if let RunFormat::Text = format {
             print_report(&report, "");
         }
         reports.push(report);
     }
-    if let Format::Json = format {
-        match serde_json::to_string_pretty(&reports) {
+    match format {
+        RunFormat::Json => match serde_json::to_string_pretty(&reports) {
             Ok(json) => println!("{json}"),
             Err(e) => eprintln!("failed to encode report: {e}"),
-        }
+        },
+        RunFormat::Junit => print!("{}", junit::render(&reports)),
+        RunFormat::Text => {}
     }
     if reports.iter().all(|r| r.passed) {
         ExitCode::SUCCESS

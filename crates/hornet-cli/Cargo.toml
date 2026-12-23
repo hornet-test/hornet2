@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 hornet-core.workspace = true
 clap.workspace = true
+indexmap.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
