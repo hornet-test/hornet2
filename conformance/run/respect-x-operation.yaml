@@ -1,5 +1,5 @@
-# Redocly Respect's x-operation calls a URL directly: `url` (with embedded
-# runtime expressions) and `method`; the base URL option does not apply.
+# Redocly Respect's x-operation calls a URL directly: `url` (a runtime
+# expression, or text with embedded expressions) and `method`; the base URL option does not apply.
 # Without an OpenAPI operation, a step without successCriteria passes on any
 # 2xx status. The input value MOCK stands for the mock server's URL.
 arazzo:
@@ -20,10 +20,10 @@ arazzo:
             payload: { check: all }
         - stepId: down
           x-operation:
-            url: "{$inputs.host}/down"
+            url: $inputs.status
             method: get
 workflowId: direct
-inputs: { host: MOCK }
+inputs: { host: MOCK, status: MOCK }
 exchanges:
   - request:
       method: POST
@@ -31,7 +31,7 @@ exchanges:
       query: { deep: "1" }
       body: { check: all }
     response: { status: 202 }
-  - request: { method: GET, path: /down }
+  - request: { method: GET, path: / }
     response: { status: 503 }
 expect:
   passed: false

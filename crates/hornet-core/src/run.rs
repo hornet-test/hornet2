@@ -432,9 +432,9 @@ async fn run_step(
         values.push((location, p.name, value));
     }
     let source = op.as_ref().map(|o| o.source.as_str());
-    values.extend(crate::respect::security_parameters(
-        workflow, step, sources, source, rt,
-    )?);
+    let security = crate::respect::security_parameters(workflow, step, sources, source, rt)?;
+    let secrets: Vec<String> = security.iter().map(|(_, _, v)| v.clone()).collect();
+    values.extend(security);
     for (location, name, value) in values {
         match location {
             ParameterLocation::Path => {
@@ -494,7 +494,7 @@ async fn run_step(
     }
 
     sr.method = Some(method.clone());
-    sr.url = Some(url.to_string());
+    sr.url = Some(masked(&url, &secrets));
     rt.url = Some(url.to_string());
     rt.method = Some(method.clone());
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
@@ -513,7 +513,7 @@ async fn run_step(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("request failed: {e}"))?;
+        .map_err(|e| format!("request failed: {}", e.without_url()))?;
     let status = resp.status().as_u16();
     let mut response = MessageData::default();
     for (k, v) in resp.headers() {
@@ -524,7 +524,7 @@ async fn run_step(
     let text = resp
         .text()
         .await
-        .map_err(|e| format!("reading response: {e}"))?;
+        .map_err(|e| format!("reading response: {}", e.without_url()))?;
     response.body = match serde_json::from_str(&text) {
         Ok(v) => Some(v),
         Err(_) if text.is_empty() => None,
@@ -656,6 +656,28 @@ fn replace(payload: &mut Value, target: &str, value: Value) -> Result<(), String
     }
     *cur = value;
     Ok(())
+}
+
+/// The URL as reports show it: query values that are x-security
+/// credentials are replaced by `***`.
+fn masked(url: &Url, secrets: &[String]) -> String {
+    if secrets.is_empty() || url.query().is_none() {
+        return url.to_string();
+    }
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| {
+            let v = if secrets.iter().any(|s| *s == v) {
+                "***".into()
+            } else {
+                v.into_owned()
+            };
+            (k.into_owned(), v)
+        })
+        .collect();
+    let mut shown = url.clone();
+    shown.query_pairs_mut().clear().extend_pairs(pairs);
+    shown.to_string()
 }
 
 /// Percent-encodes a path parameter value for one path segment.
@@ -815,6 +837,24 @@ mod tests {
                 .unwrap()
                 .contains("`xpath` is not supported")
         );
+    }
+
+    #[tokio::test]
+    async fn masks_credentials_in_reported_urls() {
+        use wiremock::matchers::{method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(query_param("api_key", "top-secret"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let steps = "      - stepId: a\n        operationId: t\n        parameters: [{name: page, in: query, value: '2'}]\n        x-security:\n          - scheme: {type: apiKey, in: query, name: api_key}\n            values: {apiKey: top-secret}\n";
+        let r = run_yaml(steps, Some(server.uri())).await;
+        let url = r.steps[0].url.clone().unwrap();
+        assert!(r.passed, "{r:?}");
+        assert!(url.ends_with("/t?page=2&api_key=***"), "{url}");
+        assert!(!serde_json::to_string(&r).unwrap().contains("top-secret"));
     }
 
     #[test]

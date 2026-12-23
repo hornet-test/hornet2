@@ -26,7 +26,12 @@ pub fn x_operation(step: &Step, rt: &Runtime) -> Option<Result<XOperation, Strin
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("x-operation needs a string `{k}`"))
         };
-        let url = rt.render(field("url")?).map_err(|e| e.to_string())?;
+        // Like Respect, accept a whole expression (`$inputs.url`) as well as
+        // a template (`{$inputs.host}/health`).
+        let url = rt
+            .resolve(&Value::String(field("url")?.to_string()))
+            .map_err(|e| e.to_string())?;
+        let url = to_text(&url);
         Ok(XOperation {
             url,
             method: field("method")?.to_ascii_uppercase(),
@@ -44,10 +49,14 @@ pub fn security_parameters(
     source: Option<&str>,
     rt: &Runtime,
 ) -> Result<Vec<(ParameterLocation, String, String)>, String> {
-    let entries = [&workflow.extensions, &step.extensions]
-        .into_iter()
-        .filter_map(|ext| ext.get("x-security"))
-        .flat_map(|v| v.as_array().cloned().unwrap_or_default());
+    let mut entries = Vec::new();
+    for ext in [&workflow.extensions, &step.extensions] {
+        match ext.get("x-security") {
+            None => {}
+            Some(Value::Array(list)) => entries.extend(list.iter().cloned()),
+            Some(_) => return Err("x-security must be a list of entries".into()),
+        }
+    }
     let mut out = Vec::new();
     for entry in entries {
         let scheme = scheme(&entry, sources, source)?;
@@ -57,7 +66,7 @@ pub fn security_parameters(
         let value = |k: &str| {
             values
                 .get(k)
-                .filter(|v| !v.is_null())
+                .filter(|v| !v.is_null() && v.as_str() != Some(""))
                 .map(to_text)
                 .ok_or_else(|| format!("x-security: missing value `{k}`"))
         };
@@ -177,5 +186,14 @@ mod tests {
         assert!(check(key).contains("apiKey `in`"));
         let bearer = serde_json::json!({"scheme": {"type": "http", "scheme": "bearer"}});
         assert!(check(bearer).contains("missing value `token`"));
+        let empty = serde_json::json!({"scheme": {"type": "http", "scheme": "bearer"}, "values": {"token": ""}});
+        assert!(check(empty).contains("missing value `token`"));
+
+        let step: Step = serde_json::from_value(
+            serde_json::json!({"stepId": "s", "x-security": {"scheme": {}}}),
+        )
+        .unwrap();
+        let err = security_parameters(&workflow, &step, &Sources::new(), None, &rt).unwrap_err();
+        assert!(err.contains("must be a list"), "{err}");
     }
 }
