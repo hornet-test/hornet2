@@ -50,6 +50,9 @@ enum Command {
         /// Output format.
         #[arg(long, value_enum, default_value_t = RunFormat::Text)]
         format: RunFormat,
+        /// Also write the JUnit XML report to this file.
+        #[arg(long, value_name = "FILE")]
+        junit: Option<PathBuf>,
     },
 }
 
@@ -95,6 +98,7 @@ fn main() -> ExitCode {
             inputs,
             base_url,
             format,
+            junit,
         } => {
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
@@ -104,7 +108,7 @@ fn main() -> ExitCode {
                 }
             };
             let inputs = inputs.into_iter().collect();
-            runtime.block_on(run(&file, &workflows, inputs, base_url, format))
+            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit))
         }
     }
 }
@@ -115,6 +119,7 @@ async fn run(
     inputs: serde_json::Map<String, serde_json::Value>,
     base_url: Option<String>,
     format: RunFormat,
+    junit_file: Option<PathBuf>,
 ) -> ExitCode {
     let doc = match load_file(file) {
         Ok(d) => d,
@@ -168,6 +173,15 @@ async fn run(
         },
         RunFormat::Junit => print!("{}", junit::render(&reports)),
         RunFormat::Text => {}
+    }
+    if let Some(path) = junit_file
+        && let Err(e) = std::fs::write(&path, junit::render(&reports))
+    {
+        eprintln!(
+            "{}: error: failed to write JUnit report: {e}",
+            path.display()
+        );
+        return ExitCode::from(2);
     }
     if reports.iter().all(|r| r.passed) {
         ExitCode::SUCCESS

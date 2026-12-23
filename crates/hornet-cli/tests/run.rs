@@ -35,16 +35,21 @@ workflows:
     file.display().to_string()
 }
 
-fn hornet(args: &[&str]) -> (bool, String, String) {
+fn hornet_exit(args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hornet"))
         .args(args)
         .output()
         .expect("run hornet");
     (
-        out.status.success(),
+        out.status.code(),
         String::from_utf8_lossy(&out.stdout).into(),
         String::from_utf8_lossy(&out.stderr).into(),
     )
+}
+
+fn hornet(args: &[&str]) -> (bool, String, String) {
+    let (code, out, err) = hornet_exit(args);
+    (code == Some(0), out, err)
 }
 
 async fn server() -> MockServer {
@@ -255,4 +260,79 @@ async fn junit_notes_retries_and_workflow_errors() {
         out.contains("<failure message=\"workflow `retry` failed\">"),
         "{out}"
     );
+}
+
+#[tokio::test]
+async fn writes_junit_file_for_passing_and_failing_runs() {
+    let server = server().await;
+    let file = arazzo_file("run-junit-file.yaml");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+
+    let report = dir.join("junit-pass.xml");
+    let _ = std::fs::remove_file(&report);
+    let (code, out, err) = hornet_exit(&[
+        "run",
+        &file,
+        "--base-url",
+        &server.uri(),
+        "-i",
+        "id=1",
+        "--junit",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("✓ get-pet"), "{out}");
+    assert!(!out.contains("<?xml"), "{out}");
+    let xml = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        xml.contains(r#"<testsuites name="hornet" tests="1" failures="0""#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<testcase name="get" classname="get-pet""#),
+        "{xml}"
+    );
+
+    let report = dir.join("junit-fail.xml");
+    let _ = std::fs::remove_file(&report);
+    let (code, out, err) = hornet_exit(&[
+        "run",
+        &file,
+        "--base-url",
+        &server.uri(),
+        "-i",
+        "id=2",
+        "--format",
+        "json",
+        "--junit",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.trim_start().starts_with('['), "{out}");
+    let xml = std::fs::read_to_string(&report).unwrap();
+    assert!(xml.contains(r#"failures="1""#), "{xml}");
+    assert!(xml.contains("<failure message=\"output `name`"), "{xml}");
+}
+
+#[tokio::test]
+async fn unwritable_junit_file_exits_two() {
+    let server = server().await;
+    let file = arazzo_file("run-junit-unwritable.yaml");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (code, out, err) = hornet_exit(&[
+        "run",
+        &file,
+        "--base-url",
+        &server.uri(),
+        "-i",
+        "id=1",
+        "--format",
+        "json",
+        "--junit",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(out.trim_start().starts_with('['), "{out}");
+    assert!(out.contains("get-pet"), "{out}");
+    assert!(err.contains("JUnit report"), "{err}");
 }
