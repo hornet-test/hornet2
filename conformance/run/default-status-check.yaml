@@ -1,0 +1,25 @@
+# Without successCriteria a step passes only when the response status code
+# is one the OpenAPI operation declares (an exact code, a range such as
+# 2XX, or `default`), as Redocly Respect checks it. listPets declares only
+# 200, so a 500 fails the step.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: list-twice
+      steps:
+        - stepId: first
+          operationId: listPets
+        - stepId: second
+          operationId: listPets
+workflowId: list-twice
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 200, body: [] }
+  - request: { method: GET, path: /pets }
+    response: { status: 500, body: oops }
+expect:
+  passed: false
+  steps: { first: true, second: false }

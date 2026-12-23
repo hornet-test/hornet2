@@ -336,7 +336,10 @@ impl<'a> Validator<'a> {
         self.unknown_fields(&step.extensions, path);
 
         let targets = step.targets();
-        if targets.len() != 1 {
+        // Redocly Respect's x-operation is a target of its own; Respect
+        // uses it in place of any other target the step declares.
+        let x_operation = step.extensions.contains_key("x-operation");
+        if targets.len() != 1 && !(x_operation && targets.len() <= 1) {
             self.push(
                 Code::StepTarget,
                 path,
@@ -346,7 +349,7 @@ impl<'a> Validator<'a> {
                 ),
             );
         }
-        let mut calls_operation = false;
+        let mut calls_operation = x_operation;
         let mut is_async = false;
         for target in targets {
             match target {

@@ -401,43 +401,64 @@ async fn run_step(
     rt: &mut Runtime,
     sr: &mut StepReport,
 ) -> Result<(), String> {
-    let target = match step.targets().as_slice() {
-        [t] => *t,
-        _ => return Err("step must declare exactly one target".into()),
+    let (method, base, mut path, op) = match crate::respect::x_operation(step, rt) {
+        Some(x) => {
+            let x = x?;
+            (x.method, x.url, String::new(), None)
+        }
+        None => {
+            let target = match step.targets().as_slice() {
+                [t] => *t,
+                _ => return Err("step must declare exactly one target".into()),
+            };
+            let op = sources.resolve(target).map_err(|e| e.to_string())?;
+            let base = opts
+                .base_url
+                .clone()
+                .or(op.server.clone())
+                .ok_or("no server URL: the OpenAPI document has no servers; pass a base URL")?;
+            (op.method.clone(), base, op.path.clone(), Some(op))
+        }
     };
-    let op = sources.resolve(target).map_err(|e| e.to_string())?;
-    let base = opts
-        .base_url
-        .clone()
-        .or(op.server.clone())
-        .ok_or("no server URL: the OpenAPI document has no servers; pass a base URL")?;
 
     let mut request = MessageData::default();
-    let mut path = op.path.clone();
     let mut query_string = None;
+    let mut values = Vec::new();
     for p in parameters(workflow, step, components)? {
         let value = to_text(&rt.resolve(&p.value).map_err(|e| e.to_string())?);
-        match p.location {
-            Some(ParameterLocation::Path) => {
-                path = path.replace(&format!("{{{}}}", p.name), &encode_segment(&value));
-                request.path.insert(p.name, value);
+        let location = p
+            .location
+            .ok_or_else(|| format!("parameter `{}` has no `in`", p.name))?;
+        values.push((location, p.name, value));
+    }
+    let source = op.as_ref().map(|o| o.source.as_str());
+    values.extend(crate::respect::security_parameters(
+        workflow, step, sources, source, rt,
+    )?);
+    for (location, name, value) in values {
+        match location {
+            ParameterLocation::Path => {
+                path = path.replace(&format!("{{{name}}}"), &encode_segment(&value));
+                request.path.insert(name, value);
             }
-            Some(ParameterLocation::Query) => {
-                request.query.insert(p.name, value);
+            ParameterLocation::Query => {
+                request.query.insert(name, value);
             }
-            Some(ParameterLocation::Querystring) => query_string = Some(value),
-            Some(ParameterLocation::Header) => {
-                request.headers.insert(p.name, value);
+            ParameterLocation::Querystring => query_string = Some(value),
+            ParameterLocation::Header => {
+                request
+                    .headers
+                    .retain(|k, _| !k.eq_ignore_ascii_case(&name));
+                request.headers.insert(name, value);
             }
-            Some(ParameterLocation::Cookie) => {
-                let cookie = format!("{}={value}", p.name);
+            ParameterLocation::Cookie => {
+                let cookie = format!("{name}={value}");
                 let all = match request.header("cookie") {
                     Some(c) => format!("{c}; {cookie}"),
                     None => cookie,
                 };
                 request.headers.insert("Cookie".into(), all);
             }
-            None => return Err(format!("parameter `{}` has no `in`", p.name)),
         }
     }
     let mut url = Url::parse(&format!("{}{path}", base.trim_end_matches('/')))
@@ -472,11 +493,11 @@ async fn run_step(
         body = Some(bytes);
     }
 
-    sr.method = Some(op.method.clone());
+    sr.method = Some(method.clone());
     sr.url = Some(url.to_string());
     rt.url = Some(url.to_string());
-    rt.method = Some(op.method.clone());
-    let method = reqwest::Method::from_bytes(op.method.as_bytes()).map_err(|e| e.to_string())?;
+    rt.method = Some(method.clone());
+    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
     let mut req = opts.client.request(method, url);
     for (k, v) in &request.headers {
         req = req.header(k, v);
@@ -514,8 +535,48 @@ async fn run_step(
     rt.response = Some(response);
     rt.outputs.clear();
 
-    sr.criteria = criteria::evaluate_all(&step.success_criteria, rt);
+    sr.criteria = if step.success_criteria.is_empty() {
+        vec![default_status_check(op.as_ref(), status)]
+    } else {
+        criteria::evaluate_all(&step.success_criteria, rt)
+    };
     step_outputs(step, rt, sr)
+}
+
+/// Without successCriteria a step passes when the status code is one the
+/// operation declares (exact, range such as `2XX`, or `default`), as Redocly
+/// Respect checks it, or on any 2xx when there is nothing to check against.
+fn default_status_check(op: Option<&crate::openapi::Operation>, status: u16) -> CriterionResult {
+    let declared: Vec<&String> = op
+        .and_then(|o| o.object.get("responses"))
+        .and_then(Value::as_object)
+        .map(|r| r.keys().collect())
+        .unwrap_or_default();
+    let code = status.to_string();
+    let range = format!("{}XX", status / 100);
+    let (condition, passed) = if declared.is_empty() {
+        (
+            "$statusCode is 2xx".to_string(),
+            (200..300).contains(&status),
+        )
+    } else {
+        let passed = declared
+            .iter()
+            .any(|k| **k == code || k.eq_ignore_ascii_case(&range) || *k == "default");
+        let list: Vec<&str> = declared.iter().map(|k| k.as_str()).collect();
+        (
+            format!(
+                "$statusCode is one of the declared responses ({})",
+                list.join(", ")
+            ),
+            passed,
+        )
+    };
+    CriterionResult {
+        condition,
+        passed,
+        error: None,
+    }
 }
 
 /// The step's parameters with the workflow's added; a step parameter wins
