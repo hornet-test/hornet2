@@ -26,6 +26,8 @@ hornet2 は Respect で動く Arazzo をそのまま受け付け、その先の�
 cargo install --path crates/hornet-cli
 hornet validate my-workflows.arazzo.yaml
 hornet validate --format json --strict *.arazzo.yaml
+hornet run my-workflows.arazzo.yaml -i username=alice -i 'tags=["a"]'
+hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --format json
 ```
 
 `hornet validate` は Arazzo 1.0.x / 1.1.x の文書を検査します。
@@ -34,6 +36,13 @@ hornet validate --format json --strict *.arazzo.yaml
 - `goto`・`retry`・`end` の飛び先、`dependsOn`、`components` への参照
 - すべての実行時式（`$steps.login.outputs.token`、`{$inputs.id}` の埋め込みなど）と、それが指すステップ・出力・入力の存在
 - フィールド名の打ち間違い（`x-` で始まらない未知のフィールド）
+
+`hornet run` はワークフローの HTTP ステップを順に実行します（M1 の途中段階）。
+
+- OpenAPI の operationId / operationPath を解決し、パラメーター・リクエストボディを実行時式で組み立てて送信
+- successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
+- 失敗したステップでワークフローを終了。終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
+- onSuccess / onFailure（goto・retry）、ネストしたワークフロー、JUnit・HAR 出力はこれから
 
 検査項目ごとのテストケースは [conformance/](conformance/) にあります。
 
