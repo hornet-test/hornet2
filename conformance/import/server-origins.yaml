@@ -1,0 +1,7 @@
+name: server-origins
+har: captures/server-origins.har
+openapi: sources/servers.openapi.yaml
+expect:
+  steps: 2
+  dependencies: []
+  inputs: []

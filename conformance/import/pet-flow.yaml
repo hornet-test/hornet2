@@ -1,0 +1,16 @@
+name: pet-flow
+har: captures/pet-flow.har
+expect:
+  steps: 5
+  dependencies:
+    - {consumer: get-pets-pet-id, producer: post-login, output: id}
+    - {consumer: get-pets-pet-id, producer: post-login, output: access_token}
+    - {consumer: post-pets-pet-id-toys, producer: post-login, output: id}
+    - {consumer: post-pets-pet-id-toys, producer: get-pets-pet-id, output: id}
+    - {consumer: get-toys-toy-id, producer: post-pets-pet-id-toys, output: id}
+    - {consumer: get-toys-toy-id, producer: post-login, output: id}
+    - {consumer: post-toys-toy-id-rename, producer: post-pets-pet-id-toys, output: id}
+  inputs: [password]
+  forbidden:
+    - cap-password-Zx9
+    - cap-token-7h6g5f4e3d2c1b0a

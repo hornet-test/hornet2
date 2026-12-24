@@ -1,0 +1,6 @@
+name: traps
+har: captures/traps.har
+expect:
+  steps: 4
+  dependencies: []
+  inputs: []

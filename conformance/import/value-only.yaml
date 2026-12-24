@@ -1,0 +1,9 @@
+name: value-only
+har: captures/value-only.har
+expect:
+  steps: 5
+  dependencies:
+    - {consumer: post-orders, producer: get-cart, output: id}
+  inputs: []
+  forbidden:
+    - "48213"

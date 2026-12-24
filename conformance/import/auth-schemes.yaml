@@ -1,0 +1,11 @@
+name: auth-schemes
+har: captures/auth-schemes.har
+expect:
+  steps: 4
+  dependencies:
+    - {consumer: get-resource, producer: post-login, output: token}
+  inputs: [token, Authorization]
+  forbidden:
+    - token-value-abcdef123456
+    - api-key-value-abcdef123456
+    - dXNlcjpwYXNzd29yZA==
