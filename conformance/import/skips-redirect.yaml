@@ -1,0 +1,12 @@
+name: skips-redirect
+har: captures/skips-redirect.har
+expect:
+  steps: 2
+  dependencies: []
+  inputs: []
+  skipped:
+    static: 2
+    cors-preflight: 1
+    websocket: 1
+    no-response: 1
+    redirect: 1

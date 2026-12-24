@@ -45,6 +45,20 @@ value is `MOCK` is replaced by the mock server's URL.
 Sources resolve relative to the case file; every server URL is replaced by
 the mock server's.
 
+## import/
+
+One labelled HAR case per `*.yaml`; the capture is named by `har` (fixtures
+live in `captures/`). Optional fields are `origins`, `openapi` (relative to
+`conformance/import/`) and `workflowId`. `expect` gives the exact `steps`
+count, `dependencies` as `{consumer, producer, output}`, the ordered `inputs`,
+and `forbidden` strings that must not appear in any output (Arazzo, generated
+OpenAPI, warnings). Optional checks are `warnings_contain`, `skipped` reason
+counts and `steps`. The test reports dependency precision and recall over the
+whole set and fails unless every case matches exactly, `validate` reports zero
+findings and the output is deterministic:
+`cargo test -p hornet-core --test import`.
+Use `expect.error` for cases that must fail safely before producing documents.
+
 ## Running
 
 ```bash

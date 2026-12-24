@@ -336,3 +336,58 @@ async fn unwritable_junit_file_exits_two() {
     assert!(out.contains("get-pet"), "{out}");
     assert!(err.contains("JUnit report"), "{err}");
 }
+
+#[tokio::test]
+async fn string_typed_inputs_keep_cli_text_verbatim() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/pets/12345678"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"name": "Rex"})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let openapi = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/resolve/petstore.openapi.yaml")
+        .canonicalize()
+        .unwrap();
+    let src = format!(
+        "arazzo: 1.1.0\ninfo: {{title: t, version: '1'}}\nsourceDescriptions:\n  - {{name: petstore, url: '{}'}}\nworkflows:\n  - workflowId: echo\n    inputs:\n      type: object\n      properties:\n        id: {{type: string}}\n    steps:\n      - stepId: get\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: $inputs.id}}]\n    outputs:\n      seen: $inputs.id\n",
+        openapi.display()
+    );
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-string-input.yaml");
+    std::fs::write(&file, src).unwrap();
+    let (code, out, err) = hornet_exit(&[
+        "run",
+        file.to_str().unwrap(),
+        "--base-url",
+        &server.uri(),
+        "-i",
+        "id=12345678",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(json[0]["outputs"]["seen"], serde_json::json!("12345678"));
+
+    let numeric = format!(
+        "arazzo: 1.1.0\ninfo: {{title: t, version: '1'}}\nsourceDescriptions:\n  - {{name: petstore, url: '{}'}}\nworkflows:\n  - workflowId: numeric\n    steps:\n      - stepId: get\n        operationId: getPet\n        parameters: [{{name: petId, in: path, value: $inputs.id}}]\n    outputs:\n      seen: $inputs.id\n",
+        openapi.display()
+    );
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-untyped-input.yaml");
+    std::fs::write(&file, numeric).unwrap();
+    let (code, out, err) = hornet_exit(&[
+        "run",
+        file.to_str().unwrap(),
+        "--base-url",
+        &server.uri(),
+        "-i",
+        "id=12345678",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(json[0]["outputs"]["seen"], serde_json::json!(12345678));
+    server.verify().await;
+}
