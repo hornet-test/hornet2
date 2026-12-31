@@ -9,12 +9,13 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use reqwest::Url;
 use reqwest::cookie::{CookieStore, Jar};
+use reqwest::header::HeaderValue;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -25,7 +26,7 @@ use crate::model::{
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
 };
 use crate::openapi::Sources;
-use crate::runtime::{MessageData, Runtime, WorkflowValues, to_text};
+use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -41,12 +42,73 @@ pub struct RunOptions {
 #[derive(Clone)]
 struct Session {
     client: reqwest::Client,
-    jar: Arc<Jar>,
+    jar: Arc<SessionJar>,
+}
+
+/// A cookie jar that can be emptied while its client keeps its connections.
+#[derive(Default)]
+struct SessionJar(RwLock<Jar>);
+
+impl SessionJar {
+    fn add_cookie_str(&self, cookie: &str, url: &Url) {
+        self.read().add_cookie_str(cookie, url);
+    }
+
+    fn clear(&self) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Jar::default();
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Jar> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl CookieStore for SessionJar {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        self.read().set_cookies(headers, url);
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        self.read().cookies(url)
+    }
+}
+
+/// Sessions that runs following one another can share, so that a repeated
+/// workflow starts without cookies but on connections that are already open.
+#[derive(Default)]
+pub(crate) struct SessionPool {
+    idle: Mutex<Vec<Session>>,
+    used: Mutex<Vec<Session>>,
+}
+
+impl SessionPool {
+    fn start(&self, opts: &RunOptions) -> Result<Session, String> {
+        let idle = lock(&self.idle).pop();
+        let session = match idle {
+            Some(s) => s,
+            None => Session::new(opts)?,
+        };
+        lock(&self.used).push(session.clone());
+        Ok(session)
+    }
+
+    /// Ends the sessions started so far.
+    fn reset(&self) {
+        let mut used = lock(&self.used);
+        for s in used.iter() {
+            s.jar.clear();
+        }
+        lock(&self.idle).append(&mut used);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Session {
     fn new(opts: &RunOptions) -> Result<Self, String> {
-        let jar = Arc::new(Jar::default());
+        let jar = Arc::new(SessionJar::default());
         let mut builder = reqwest::Client::builder().cookie_provider(jar.clone());
         if opts.no_proxy {
             builder = builder.no_proxy();
@@ -78,6 +140,9 @@ pub struct StepReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_code: Option<u16>,
     pub duration_ms: u64,
+    /// The same duration at full precision, for load statistics.
+    #[serde(skip)]
+    pub elapsed: Duration,
     pub criteria: Vec<CriterionResult>,
     pub outputs: IndexMap<String, Value>,
     /// The run of the workflow a `workflowId` step calls.
@@ -116,15 +181,38 @@ pub async fn run_workflow(
     inputs: Value,
     opts: &RunOptions,
 ) -> WorkflowReport {
-    let ctx = Ctx { doc, sources, opts };
-    ctx.workflow(workflow_id.to_string(), inputs, Scope::default())
-        .await
+    let sessions = SessionPool::default();
+    run_pooled(doc, sources, workflow_id, inputs, opts, &sessions).await
+}
+
+/// Like [`run_workflow`], taking the sessions it needs from `sessions` and
+/// ending them afterwards. A pool must not be used by two runs at once.
+pub(crate) async fn run_pooled(
+    doc: &ArazzoDocument,
+    sources: &Sources,
+    workflow_id: &str,
+    inputs: Value,
+    opts: &RunOptions,
+    sessions: &SessionPool,
+) -> WorkflowReport {
+    let ctx = Ctx {
+        doc,
+        sources,
+        opts,
+        sessions,
+    };
+    let report = ctx
+        .workflow(workflow_id.to_string(), inputs, Scope::default())
+        .await;
+    sessions.reset();
+    report
 }
 
 struct Ctx<'a> {
     doc: &'a ArazzoDocument,
     sources: &'a Sources,
     opts: &'a RunOptions,
+    sessions: &'a SessionPool,
 }
 
 /// Where a workflow runs: how deeply it is nested and in which session.
@@ -163,7 +251,7 @@ impl<'a> Ctx<'a> {
         workflow_id: String,
         inputs: Value,
         mut scope: Scope,
-    ) -> Pin<Box<dyn Future<Output = WorkflowReport> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = WorkflowReport> + Send + 'a>> {
         Box::pin(async move {
             let mut report = WorkflowReport {
                 workflow_id: workflow_id.clone(),
@@ -183,7 +271,7 @@ impl<'a> Ctx<'a> {
             }
             let wants_jar = workflow.extensions.get("x-cookie-jar") == Some(&Value::Bool(true));
             if wants_jar && scope.session.is_none() {
-                match Session::new(self.opts) {
+                match self.sessions.start(self.opts) {
                     Ok(s) => scope.session = Some(s),
                     Err(e) => {
                         report.error = Some(e);
@@ -275,6 +363,7 @@ impl<'a> Ctx<'a> {
             url: None,
             status_code: None,
             duration_ms: 0,
+            elapsed: Duration::ZERO,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
             workflow: None,
@@ -287,7 +376,8 @@ impl<'a> Ctx<'a> {
             }
             _ => run_step(workflow, step, self, scope.session.as_ref(), rt, &mut sr).await,
         };
-        sr.duration_ms = started.elapsed().as_millis() as u64;
+        sr.elapsed = started.elapsed();
+        sr.duration_ms = sr.elapsed.as_millis() as u64;
         if let Err(e) = result {
             sr.error = Some(e);
         }
@@ -624,11 +714,7 @@ async fn run_step(
         .text()
         .await
         .map_err(|e| format!("reading response: {}", e.without_url()))?;
-    response.body = match serde_json::from_str(&text) {
-        Ok(v) => Some(v),
-        Err(_) if text.is_empty() => None,
-        Err(_) => Some(Value::String(text)),
-    };
+    response.received = ReceivedBody::new(text);
     sr.status_code = Some(status);
     rt.status_code = Some(status);
     rt.response = Some(response);

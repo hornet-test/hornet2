@@ -6,6 +6,7 @@
 //! turns either form into the HTTP method, path template and server URL the
 //! executor needs.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use indexmap::IndexMap;
@@ -81,6 +82,8 @@ pub struct SourceError {
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     docs: IndexMap<String, Value>,
+    /// Path and method of each operationId, by source description name.
+    operation_ids: HashMap<String, HashMap<String, (String, &'static str)>>,
 }
 
 impl Sources {
@@ -90,7 +93,9 @@ impl Sources {
 
     /// Adds an already parsed OpenAPI document.
     pub fn insert(&mut self, name: impl Into<String>, doc: Value) {
-        self.docs.insert(name.into(), doc);
+        let name = name.into();
+        self.operation_ids.insert(name.clone(), operation_ids(&doc));
+        self.docs.insert(name, doc);
     }
 
     pub fn get(&self, name: &str) -> Option<&Value> {
@@ -142,13 +147,14 @@ impl Sources {
                 .docs
                 .get(name)
                 .ok_or_else(|| ResolveError::UnknownSource(name.to_string()))?;
-            return find_operation_id(name, doc, op_id)
+            return self
+                .find_operation_id(name, doc, op_id)
                 .ok_or_else(|| ResolveError::NotFound(id.to_string()));
         }
         let mut found: Vec<Operation> = self
             .docs
             .iter()
-            .filter_map(|(name, doc)| find_operation_id(name, doc, id))
+            .filter_map(|(name, doc)| self.find_operation_id(name, doc, id))
             .collect();
         match found.len() {
             0 => Err(ResolveError::NotFound(id.to_string())),
@@ -158,6 +164,11 @@ impl Sources {
                 sources: found.into_iter().map(|o| o.source).collect(),
             }),
         }
+    }
+
+    fn find_operation_id(&self, source: &str, doc: &Value, id: &str) -> Option<Operation> {
+        let (api_path, method) = self.operation_ids.get(source)?.get(id)?;
+        operation(source, doc, api_path, method)
     }
 
     fn by_operation_path(&self, path: &str) -> Result<Operation, ResolveError> {
@@ -183,16 +194,20 @@ impl Sources {
     }
 }
 
-fn find_operation_id(source: &str, doc: &Value, id: &str) -> Option<Operation> {
-    let paths = doc.get("paths")?.as_object()?;
-    paths.iter().find_map(|(api_path, item)| {
-        METHODS.iter().find_map(|m| {
-            let op = item.get(*m)?;
-            (op.get("operationId")?.as_str()? == id)
-                .then(|| operation(source, doc, api_path, m))
-                .flatten()
-        })
-    })
+/// Indexes a document's operations; the first one wins when an operationId
+/// is repeated.
+fn operation_ids(doc: &Value) -> HashMap<String, (String, &'static str)> {
+    let mut ids = HashMap::new();
+    let paths = doc.get("paths").and_then(Value::as_object);
+    for (api_path, item) in paths.into_iter().flatten() {
+        for m in METHODS {
+            if let Some(id) = item.get(m).and_then(|op| op.get("operationId")?.as_str()) {
+                ids.entry(id.to_string())
+                    .or_insert_with(|| (api_path.clone(), m));
+            }
+        }
+    }
+    ids
 }
 
 fn operation(source: &str, doc: &Value, api_path: &str, method: &str) -> Option<Operation> {

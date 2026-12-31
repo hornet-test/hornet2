@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit・HAR で結果を出す | M1（v0.2） |
 | キャプチャから生成 | `hornet import har` で HAR から、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | M2（進行中） |
-| 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3 |
+| 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3（試作あり） |
 | トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
 
 機能テストだけなら [Redocly Respect](https://redocly.com/docs/cli/commands/respect) で十分です。
@@ -53,6 +53,18 @@ hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力はこれから
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
+
+`hornet load` は負荷試験の試作です（M3 で作り込むまで、オプションと出力は変わります）。自分が管理するサーバーにだけ使ってください。
+
+```bash
+hornet load my-workflows.arazzo.yaml -w checkout --vus 50 --duration 30
+hornet load my-workflows.arazzo.yaml -w checkout --vus 200 --rate 100 --format json
+```
+
+- `hornet run` と同じ処理でワークフローを繰り返し実行し、リクエスト数、失敗した反復の数、ステップごとの p50 / p95 / p99 を出します
+- `--rate` は 1 秒に始めるワークフローの数です。空いている VU がなく始められなかった分は dropped として数えます
+- 接続は VU ごとに使い回し、Cookie は反復ごとに空にします
+- 失敗した反復があれば終了コードは 1 です。閾値による合否と段階的な増減はまだありません
 
 `hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書を作ります（M2 の途中段階）。
 
