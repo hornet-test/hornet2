@@ -13,7 +13,7 @@
 | | 内容 | 予定 |
 | --- | --- | --- |
 | 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit で結果を出す | v0.2 |
-| キャプチャから生成 | `hornet import har` で HAR から、`hornet record` で記録プロキシから、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | M2（進行中） |
+| キャプチャから生成 | `hornet import har` で HAR から、`hornet record` で記録プロキシから、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | v0.3 |
 | 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3 |
 | トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
 
@@ -27,11 +27,11 @@ hornet2 は Respect で動く Arazzo をそのまま受け付け、その先の�
 
 ```bash
 target=x86_64-unknown-linux-musl   # aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
-curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.2.0/hornet-$target.tar.gz" | tar xz
+curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.3.0/hornet-$target.tar.gz" | tar xz
 ./hornet-$target/hornet --version
 ```
 
-ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.2.0 hornet-cli` で入ります。
+ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.3.0 hornet-cli` で入ります。
 変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## いま使えるもの
@@ -83,7 +83,7 @@ hornet record --target https://api.example.com -o flow.arazzo.yaml [--har flow.h
 - 記録中の通信はメモリに持ちます。10 MB を超える本文は転送しますが記録しません。WebSocket は 501 を返します
 - 複数の利用者やタブの通信は 1 本の流れとして並びます。1 つの操作ごとに記録してください
 
-`hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書を作ります（M2 の途中段階）。
+`hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書（QUERY メソッドを含むときは 3.2）を作ります。
 
 ```bash
 hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin ORIGIN]... [--workflow-id ID] [--force]
@@ -95,7 +95,7 @@ hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin
 - HTML ページは、後のリクエストが使う Cookie や CSRF トークンなどを最初に渡しているときだけステップとして残します。トークンは xpath の Selector（`//input[@name='_csrf']/@value` など）で取り出し、`$steps.<step>.outputs.<name>` で渡します
 - 同じリクエストの Cookie と同じ値（URL デコード後）のヘッダーは、Angular・axios・Laravel などの CSRF 対策とみなして `x-from-cookie` で渡します。Cookie を除いた HAR では値を比べられないので、慣例の名前（`X-XSRF-TOKEN` は `XSRF-TOKEN` Cookie、Django の `X-CSRFToken` は `csrftoken` Cookie）だけを Cookie から取るものとし、最初のページもステップとして残します
 - 静的ファイル（上の条件に当たらない HTML を含む）と拡張子によるスキップは GET / HEAD にだけ適用し、拡張子の判定は応答に MIME タイプがないときだけ使います。CORS プリフライト、WebSocket、応答のないエントリも飛ばします。リダイレクトは開始時刻順で直後に続く Location のエントリと、リダイレクトが示すメソッド（303 と POST の 301/302 は GET など）が一致するときだけまとめて最終応答にします。条件付きリクエストのヘッダー（`If-Match` 以外の `If-*`）と `Accept: */*` は落とし、304 の応答は「本文不明の 200」を期待するステップにします。使える開始時刻がないエントリはファイル内の順序を保ったまま末尾に回します
-- 前の応答にあった値が後のリクエストのパス・クエリ・ヘッダー（`Authorization` の `<scheme> <credential>`。`Basic` 以外は scheme の文字列を残す）・Cookie・JSON ボディ・フォームに現れると、`$steps.<step>.outputs.<name>` の参照にします。JSON の文字列フィールドには `{$steps...}` の埋め込み式を使って文字列のまま渡します。名前が一致しなくても、UUID・6 桁以上の数値・トークン・英数字混在の ID・メールアドレスのような識別子らしい値はつなぎます。情報の少ない値は名前と文脈が一致するだけでは足りず、名前の末尾が `id`・`uuid`・`key`・`code`・`slug`・`ref`・`cursor`・`number`・`no` などの識別子を表す場合に限ってつなぎます。そのため数量・フラグ・状態・地域・`page`・`limit` は同じ名前でもリテラルのままです。`id` は囲んでいるオブジェクト／配列のキー（`data`・`items`・`results` のような入れ物の名前は飛ばします。JSON:API では `type`）、なければ生成側リクエストのパスの最後のパラメーター以外のセグメント（単数形）を文脈として持ちます。リソースを指す値は、そのリソースの別の識別子ともつなぎます（`/issues/42` と `number`、`build: 318` と `build.number`、`/articles/hello-world` と `slug`）。`version` は読み取ったのと同じパスへ送り返すときだけつなぎます。長い数値は、生成側の名前が識別子を表すか名前が一致するときだけつなぎます（金額や件数の偶然の一致を避けるため）。この規則により、`GET /pets/1` の `1` が `GET /me` の `id` につながることはなく、普通のパス単語はパラメーター化されません（既知の秘密値と一致・包含するセグメントを除く）。クライアントが先に送った値のエコーはつなぎません
+- 前の応答にあった値が後のリクエストのパス・クエリ・ヘッダー（`Authorization` の `<scheme> <credential>`。`Basic` 以外は scheme の文字列を残す）・Cookie・JSON ボディ・フォームに現れると、`$steps.<step>.outputs.<name>` の参照にします。JSON の文字列フィールドには `{$steps...}` の埋め込み式を使って文字列のまま渡します。名前が一致しなくても、UUID・6 桁以上の数値・トークン・英数字混在の ID・メールアドレスのような識別子らしい値はつなぎます。情報の少ない値は名前と文脈が一致するだけでは足りず、名前の末尾が `id`・`uuid`・`key`・`code`・`slug`・`ref`・`cursor`・`number`・`no` などの識別子を表す場合に限ってつなぎます。そのため数量・フラグ・状態・地域・`page`・`limit` は同じ名前でもリテラルのままです。`id` は囲んでいるオブジェクト／配列のキー（`data`・`items`・`results` のような入れ物の名前は飛ばします。JSON:API では `type`）、なければ生成側リクエストのパスの最後のパラメーター以外のセグメント（単数形）を文脈として持ちます。リソースを指す値は、そのリソースの別の識別子ともつなぎます（`/issues/42` と `number`、`build: 318` と `build.number`、`/articles/hello-world` と `slug`）。ID を `entry_ids: [5, 8]` のようにまとめて送る値もつなぎます。パスに `/booking` があれば `bookingid` も ID とみなします。同じ値の `number` と `id` があるとき、URL には `number` を使います。`version` は読み取ったのと同じパスへ送り返すときだけつなぎます。長い数値は、生成側の名前が識別子を表すか名前が一致するときだけつなぎます（金額や件数の偶然の一致を避けるため）。この規則により、`GET /pets/1` の `1` が `GET /me` の `id` につながることはなく、普通のパス単語はパラメーター化されません（既知の秘密値と一致・包含するセグメントを除く）。クライアントが先に送った値のエコーはつなぎません
 - Authorization、Cookie、session / passphrase / private key / access key / OTP / JWT を含む秘密らしい名前のヘッダー・クエリ・ボディ項目は `$inputs.<name>` にし、ワークフローの `inputs` に必須として並べます。入力の型はキャプチャした JSON の型（文字列、整数など）を使います。キャプチャした秘密の値は出力ファイルにも要約にも書きません。同じ値は同じ入力を使います。`text/plain` などのテキストボディでも JSON のオブジェクト／配列として解釈できるものは JSON として扱い、コンテンツタイプはキャプチャしたまま残します。それ以外のテキストボディや、構造化テキストを含む JSON の文字列値が秘密らしいキーを含むときは、その値全体を入力にして警告を出します
 - stderr にステップ数、飛ばした理由、推定した依存（`consumer <- expression`）、必要な入力と `hornet run` のコマンド、警告を出します。終了コードは 0 = 成功、2 = 読めない・壊れた HAR、出力から既知の秘密値を安全に除去できない、取り込めるものが残らない、既存ファイルがある、`-o` が入力ファイルを指す場合
 
@@ -104,11 +104,15 @@ Redocly Respect での実行（2.99.0 で確認）:
 - トークンを JSON の応答で受け取り、ヘッダーで送る API から作ったファイルは、Respect でもそのまま動きます
 - 画面でのログインや Cookie のセッションを含むファイルは hornet でだけ動きます。Respect は xpath の Selector に対応せず、ステップ間で Cookie を引き継がないためです。取り込み時に警告を出します
 
-推定の精度は、正解を付けた [conformance/accuracy/](conformance/accuracy/) の通信例で CI が測り、適合率 98%・再現率 92% を下回ると失敗します。通信例は自作なので、実際の API での精度を保証する数字ではありません。
+取り込んだファイルを書き込みのある環境で実行する前に、固定値のまま残った ID がないか確かめてください。残っていると、別のデータを書き換えても成功と表示されることがあります。
+
+推定の精度は、正解を付けた [conformance/accuracy/](conformance/accuracy/) の通信例で CI が測り、適合率 98%・再現率 92% を下回ると失敗します。通信例は自作なので、実際の API での精度を保証する数字ではありません。ルールを合わせる前の実在のアプリ 4 つ（Miniflux、PocketBase、Directus、Memos）では、適合率 100%（103/103）・再現率 95%（103/108。下の「名前が URL の 2 区切りにまたがる値」を除く）でした。
 
 既知の限界:
 
 - 名前も文脈も手がかりにならない小さな数値や単語はつなぎません（一覧で選んだ担当者の `id: 4` を `assigneeId: 4` で送る、予約の `total` を支払いの `amount` で送る、など）。リテラルのまま残るので、手で `$steps...` に直してください
+- 名前が URL の 2 区切りにまたがる値（`name: "memos/abc"` と `/memos/abc`）はつなげません。実行時式では文字列を分けられないためです
+- 所有者と名前で指すリポジトリ（`/repos/alice/widgets`）は、一覧から選んだときも固定値のままにします。一覧の何番目かは、リポジトリが増えると変わるためです
 - Cookie を除いて書き出した HAR では、どの Cookie が必要だったかを判断できません。画面から値を受け取る流れがあれば `x-cookie-jar: true` を付け、警告を出します
 - 画面の値として取り出すのは `<input type="hidden">` と `<meta>` だけです。スクリプト内に埋め込まれた値は入力になります
 - multipart とバイナリのリクエストボディ、および未対応の Content-Type のボディは、理由（未対応の場合は Content-Type 名も含む）を警告して省略します
@@ -120,11 +124,11 @@ Redocly Respect での実行（2.99.0 で確認）:
 ## GitHub Actions で使う
 
 リポジトリのルートが composite action になっているので、別のリポジトリから
-`uses: hornet-test/hornet2@v0.2.0` で `hornet run` を実行できます。
+`uses: hornet-test/hornet2@v0.3.0` で `hornet run` を実行できます。
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: hornet-test/hornet2@v0.2.0
+- uses: hornet-test/hornet2@v0.3.0
   with:
     file: workflows/petstore.arazzo.yaml
     workflows: |
