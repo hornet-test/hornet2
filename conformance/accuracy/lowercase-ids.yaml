@@ -1,0 +1,14 @@
+# Ids whose name is one lower-case word: `roomid`, `bookingid`. `paid` and `valid` are not ids.
+- send: GET /rooms?floor=2
+  receive: {rooms: [{roomid: 3, beds: 2, valid: 1}, {roomid: 7, beds: 1, valid: 1}]}
+- send: "GET /rooms/${0#/rooms/1/roomid}"
+  receive: {roomid: 7, beds: 1, price: 90}
+- send: POST /booking
+  json: {roomid: "${0#/rooms/1/roomid}", guests: 1, paid: 12}
+  receive: {bookingid: 12, booking: {guests: 1, paid: 12}}
+- send: "PUT /booking/${2#/bookingid}"
+  json: {guests: 2, paid: 3}
+  receive: {guests: 2, paid: 3}
+- send: POST /reports
+  json: {roomid: "${0#/rooms/1/roomid}", valid: 1, days: 12}
+  receive: {reportid: 1}

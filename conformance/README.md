@@ -72,8 +72,9 @@ Each file is a list of exchanges. A request value written `${1#/items/0/id}`
 came from that place in the response of exchange 1 (counted from 0),
 `${0 header ETag}` from a response header; `|` separates sources that are
 equally right. Every other value was the client's own, so linking it is an
-error, even when an earlier response happens to contain it. Label what the
-client did, not what the importer can do. Leave out values that are only part
+error, even when an earlier response happens to contain it. A name a person
+chose, such as a repository's owner and name, is the client's own even when a
+list showed it: its position there changes. Label what the client did, not what the importer can do. Leave out values that are only part
 of a longer string (an id inside a `Location` URL), because runtime
 expressions cannot cut strings.
 

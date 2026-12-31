@@ -1,0 +1,11 @@
+# Editing a product with choices made from their own lists. Another product of
+# the first list has the chosen brand as well.
+- send: GET /catalog/products
+  receive: {data: [{id: p-4410aa, name: Saw, brand: {id: b-77120f, name: Hilt}}, {id: p-4411ab, name: Clamp, brand: {id: b-77121c, name: Oak}}]}
+- send: GET /catalog/brands
+  receive: [{id: b-77121c, name: Oak}, {id: b-77120f, name: Hilt}]
+- send: GET /catalog/releases/v1.1
+  receive: {id: 2, title: v1.1}
+- send: "PUT /catalog/products/${0#/data/1/id}"
+  json: {name: Clamp, brand_id: "${1#/1/id}", release: "${2#/id}"}
+  receive: {success: true}

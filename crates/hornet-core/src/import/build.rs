@@ -267,7 +267,7 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
         sources.push(source_desc(name, file));
     }
     let no_cookies = raw_steps.iter().all(lacks_cookies);
-    let mut b = Builder::new(secrets.clone());
+    let mut b = Builder::new(secrets.clone(), &raw_steps);
     b.gen_docs = gen_docs;
     b.gen_by_origin = gen_by_origin;
     for (j, raw) in raw_steps.iter().enumerate() {
@@ -275,8 +275,9 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
         let (mut warn, mut deps) = (Vec::new(), Vec::new());
         let matched = matches[j].clone();
         let word_keys = b.word_keys(raw);
-        let (mut model, atoms) =
+        let (mut model, mut atoms) =
             build_model(raw, matched.as_ref(), &b.secrets, &word_keys, &mut warn);
+        b.relate(raw, &mut atoms);
         let path = raw.raw_segments.join("/");
         for a in &atoms {
             if b.header_from_cookie(&mut model, a, captured, no_cookies) {
