@@ -888,6 +888,14 @@ mod tests {
                 "      - stepId: a\n        operationId: t\n        requestBody: {payload: {}, replacements: [{target: /x/y, value: 1}]}\n",
                 "not in the payload",
             ),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{name: x, in: query, value: '', x-from-cookie: c}]\n",
+                "must be a cookie name on an `in: header` parameter",
+            ),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{name: x, in: header, value: '', x-from-cookie: c}]\n",
+                "needs `x-cookie-jar: true`",
+            ),
             ("      - {stepId: a, operationId: t}\n", "request failed"),
         ];
         for (steps, want) in cases {
