@@ -438,6 +438,9 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
     let mut workflow_ext = ext();
     if b.cookie_jar {
         workflow_ext.insert("x-cookie-jar".into(), json!(true));
+        b.warnings.push(
+            "the workflow relies on x-cookie-jar, a hornet extension; other Arazzo runners such as Redocly Respect do not keep cookies between steps".into(),
+        );
     }
     let openapi: Vec<GeneratedOpenApi> = b
         .gen_docs

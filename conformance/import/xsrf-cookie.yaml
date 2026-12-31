@@ -6,6 +6,7 @@ expect:
   dependencies:
     - {consumer: delete-api-orders-order-id, producer: post-api-orders, output: id}
   inputs: []
+  warnings_contain: [hornet extension]
   cookieJar: true
   headersFromCookies: [X-XSRF-TOKEN, X-XSRF-TOKEN]
   forbidden: [FirstXsrf0001, SecondXsrf0002, SessionValue0001]
