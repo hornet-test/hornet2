@@ -17,7 +17,7 @@ pub struct CapturedMix {
     /// Workflow ids and how often each ran in the captured traffic, by the
     /// best estimate. Workflows that hardly contribute are left out.
     pub weights: Vec<(String, f64)>,
-    /// Operations in the traffic or in the workflows.
+    /// Operations in the traffic or in the chosen workflows.
     pub operations: Vec<OperationShare>,
     /// Captured requests that belong to no operation of the OpenAPI sources.
     pub unmatched: usize,
@@ -93,6 +93,7 @@ pub fn captured_mix(
                 captured: percent(target[i], &target),
                 planned: percent(planned[i], &planned),
             })
+            .filter(|o| o.captured > 0.0 || o.planned > 0.0)
             .collect(),
         weights: workflow_ids
             .iter()
@@ -280,6 +281,7 @@ workflows:
         let m = mix(&["browse", "buy"], &traffic).unwrap();
         let ids: Vec<&str> = m.weights.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!((ids, m.unmatched), (vec!["browse"], 9));
+        assert_eq!(m.operations.len(), 3, "nothing about buy: {m:?}");
         let health = m.operations.iter().find(|o| o.operation == "GET /health");
         let health = health.unwrap();
         assert_eq!((health.captured, health.planned), (50.0, 0.0));
