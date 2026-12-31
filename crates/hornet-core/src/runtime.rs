@@ -33,7 +33,13 @@ pub struct MessageData {
 pub(crate) struct ReceivedBody {
     text: String,
     value: OnceLock<Value>,
+    /// Set by each value read straight from the text.
+    reads: [OnceLock<()>; MAX_READS],
 }
+
+/// Values to read from a body's text before parsing all of it. Each read goes
+/// through the whole text, at a fraction of the cost of parsing it.
+const MAX_READS: usize = 4;
 
 impl ReceivedBody {
     /// `None` for an empty body.
@@ -41,6 +47,7 @@ impl ReceivedBody {
         (!text.is_empty()).then(|| ReceivedBody {
             text,
             value: OnceLock::new(),
+            reads: Default::default(),
         })
     }
 
@@ -48,6 +55,16 @@ impl ReceivedBody {
         self.value.get_or_init(|| {
             serde_json::from_str(&self.text).unwrap_or_else(|_| Value::String(self.text.clone()))
         })
+    }
+
+    fn at(&self, pointer: &JsonPointer) -> Option<Value> {
+        let read_text = !pointer.is_root()
+            && self.value.get().is_none()
+            && self.reads.iter().any(|r| r.set(()).is_ok());
+        if read_text && let Ok(found) = pointer.read(&self.text) {
+            return found;
+        }
+        pointer.resolve(self.value()).cloned()
     }
 }
 
@@ -202,13 +219,11 @@ fn source(m: &MessageData, s: &Source) -> Option<Value> {
         Source::Header(n) => m.header(n).map(|v| Value::String(v.to_string())),
         Source::Query(n) => m.query.get(n).map(|v| Value::String(v.clone())),
         Source::Path(n) => m.path.get(n).map(|v| Value::String(v.clone())),
-        Source::Body(p) | Source::Payload(p) => {
-            let body = m.body()?;
-            match p {
-                Some(p) => p.resolve(body).cloned(),
-                None => Some(body.clone()),
-            }
-        }
+        Source::Body(p) | Source::Payload(p) => match (p, &m.body, &m.received) {
+            (Some(p), None, Some(received)) => received.at(p),
+            (Some(p), ..) => p.resolve(m.body()?).cloned(),
+            (None, ..) => m.body().cloned(),
+        },
     }
 }
 
@@ -354,6 +369,24 @@ mod tests {
         assert_eq!(read("<p>", "$response.body"), Some(json!("<p>")));
         assert_eq!(read("<p>", "$response.body#/id"), None);
         assert_eq!(read("", "$response.body"), None);
+        assert_eq!(read("", "$response.body#/id"), None);
+    }
+
+    #[test]
+    fn repeated_reads_of_a_received_body_agree() {
+        let rt = Runtime {
+            response: Some(MessageData {
+                received: ReceivedBody::new(r#"{"a": [1, 2]}"#.into()),
+                ..MessageData::default()
+            }),
+            ..Runtime::default()
+        };
+        let e = expr::parse("$response.body#/a/1").unwrap();
+        for _ in 0..MAX_READS + 2 {
+            assert_eq!(rt.evaluate(&e), Some(json!(2)));
+        }
+        let received = rt.response.unwrap().received.unwrap();
+        assert!(received.value.get().is_some(), "many reads parse the body");
     }
 
     #[test]
