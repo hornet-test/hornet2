@@ -274,12 +274,15 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
         let (captured, raw) = (raw, &b.without_jar_cookies(raw));
         let (mut warn, mut deps) = (Vec::new(), Vec::new());
         let matched = matches[j].clone();
-        let (mut model, atoms) = build_model(raw, matched.as_ref(), &b.secrets, &mut warn);
+        let word_keys = b.word_keys(raw);
+        let (mut model, atoms) =
+            build_model(raw, matched.as_ref(), &b.secrets, &word_keys, &mut warn);
+        let path = raw.raw_segments.join("/");
         for a in &atoms {
             if b.header_from_cookie(&mut model, a, captured, no_cookies) {
                 continue;
             }
-            if let Some((expr, dep)) = b.resolve(a, &mut warn) {
+            if let Some((expr, dep)) = b.resolve(a, &path, &mut warn) {
                 let inserted =
                     if matches!(&a.loc, Loc::Json(_)) && matches!(a.kind, Some(JsonKind::String)) {
                         format!("{{{expr}}}")

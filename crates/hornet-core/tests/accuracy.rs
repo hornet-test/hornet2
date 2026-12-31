@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 /// The accuracy the importer must keep, over all flows. Raise these when it
 /// improves; do not lower them to make a change pass.
-const MIN_PRECISION: f64 = 0.97;
-const MIN_RECALL: f64 = 0.68;
+const MIN_PRECISION: f64 = 0.98;
+const MIN_RECALL: f64 = 0.92;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
