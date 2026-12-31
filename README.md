@@ -70,6 +70,11 @@ hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin
 - Authorization、Cookie、session / passphrase / private key / access key / OTP / JWT を含む秘密らしい名前のヘッダー・クエリ・ボディ項目は `$inputs.<name>` にし、ワークフローの `inputs` に必須として並べます。入力の型はキャプチャした JSON の型（文字列、整数など）を使います。キャプチャした秘密の値は出力ファイルにも要約にも書きません。同じ値は同じ入力を使います。`text/plain` などのテキストボディでも JSON のオブジェクト／配列として解釈できるものは JSON として扱い、コンテンツタイプはキャプチャしたまま残します。それ以外のテキストボディや、構造化テキストを含む JSON の文字列値が秘密らしいキーを含むときは、その値全体を入力にして警告を出します
 - stderr にステップ数、飛ばした理由、推定した依存（`consumer <- expression`）、必要な入力と `hornet run` のコマンド、警告を出します。終了コードは 0 = 成功、2 = 読めない・壊れた HAR、出力から既知の秘密値を安全に除去できない、取り込めるものが残らない、既存ファイルがある、`-o` が入力ファイルを指す場合
 
+Redocly Respect での実行（2.99.0 で確認）:
+
+- トークンを JSON の応答で受け取り、ヘッダーで送る API から作ったファイルは、Respect でもそのまま動きます
+- 画面でのログインや Cookie のセッションを含むファイルは hornet でだけ動きます。Respect は xpath の Selector に対応せず、ステップ間で Cookie を引き継がないためです。取り込み時に警告を出します
+
 既知の限界:
 
 - Cookie を除いて書き出した HAR では、どの Cookie が必要だったかを判断できません。画面から値を受け取る流れがあれば `x-cookie-jar: true` を付け、警告を出します
