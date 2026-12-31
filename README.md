@@ -46,7 +46,8 @@ hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
 - successCriteria がないステップは、ステータスコードが OpenAPI の responses に宣言されていれば成功（Respect と同じ。宣言がなければ 2xx）
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
-- ワークフローに `x-cookie-jar: true`（hornet の拡張）があると、応答の Cookie をリダイレクト先と後のステップへ引き継ぎます。呼び出したワークフローとも共有します。付けなければ Cookie は引き継ぎません（Respect と同じ）
+- ワークフローに `x-cookie-jar: true`（hornet の拡張）があると、応答の Cookie をリダイレクト先と後のステップへ引き継ぎます。呼び出したワークフローとも共有します。GET・HEAD 以外のリクエストには、ブラウザと同じく `Origin` と `Sec-Fetch-Site: same-origin` も付けます（Django や Rails の CSRF 対策が確認するため。ステップで指定したヘッダーが優先）。付けなければ Cookie は引き継ぎません（Respect と同じ）
+- ヘッダーのパラメーターに `x-from-cookie: XSRF-TOKEN`（hornet の拡張）を付けると、送信時点の Cookie の値を URL デコードしてヘッダーに入れます（`value` は使いません）。`x-cookie-jar: true` が必要で、Cookie がなければステップは失敗します
 - outputs の Selector は jsonpath と、属性を取り出す xpath（`//input[@name='csrf']/@value` の形。HTML にも使えます）に対応。xpath が何にも一致しなければステップは失敗します
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
@@ -63,6 +64,7 @@ hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin
 - 元の OpenAPI を渡すと、method + path テンプレート + server のベースパスで一致するリクエストはその operation を使い、生成文書には差分だけが入ります。すべて一致すれば生成文書は書きません。キャプチャした origin が文書の絶対 server と 1 つでも一致するときは、一致する origin のリクエストだけをその文書に照合します。どれも一致しないとき（ステージング環境のキャプチャなど）は照合を許しますが、`--base-url` を指定しない限り文書の server へ送られることを警告します
 - 応答（途中のリダイレクトを含む）が設定した Cookie を後のリクエストが送っているときは、ワークフローに `x-cookie-jar: true` を付け、その Cookie はステップに書きません。応答が設定していない Cookie は入力にします
 - HTML ページは、後のリクエストが使う Cookie や CSRF トークンなどを最初に渡しているときだけステップとして残します。トークンは xpath の Selector（`//input[@name='_csrf']/@value` など）で取り出し、`$steps.<step>.outputs.<name>` で渡します
+- 同じリクエストの Cookie と同じ値（URL デコード後）のヘッダーは、Angular・axios・Laravel などの CSRF 対策とみなして `x-from-cookie` で渡します。Cookie を除いた HAR では値を比べられないので、慣例の名前（`X-XSRF-TOKEN` は `XSRF-TOKEN` Cookie、Django の `X-CSRFToken` は `csrftoken` Cookie）だけを Cookie から取るものとし、最初のページもステップとして残します
 - 静的ファイル（上の条件に当たらない HTML を含む）と拡張子によるスキップは GET / HEAD にだけ適用し、拡張子の判定は応答に MIME タイプがないときだけ使います。CORS プリフライト、WebSocket、応答のないエントリも飛ばします。リダイレクトは開始時刻順で直後に続く Location のエントリと、リダイレクトが示すメソッド（303 と POST の 301/302 は GET など）が一致するときだけまとめて最終応答にします。条件付きリクエストのヘッダー（`If-Match` 以外の `If-*`）と `Accept: */*` は落とし、304 の応答は「本文不明の 200」を期待するステップにします。使える開始時刻がないエントリはファイル内の順序を保ったまま末尾に回します
 - 前の応答にあった値が後のリクエストのパス・クエリ・ヘッダー（`Authorization` の `<scheme> <credential>`。`Basic` 以外は scheme の文字列を残す）・Cookie・JSON ボディ・フォームに現れると、`$steps.<step>.outputs.<name>` の参照にします。JSON の文字列フィールドには `{$steps...}` の埋め込み式を使って文字列のまま渡します。名前が一致しなくても、UUID・6 桁以上の数値・トークン・英数字混在の ID・メールアドレスのような識別子らしい値はつなぎます。情報の少ない値は名前と文脈が一致するだけでは足りず、名前の末尾が `id`・`uuid`・`key`・`code`・`slug`・`ref`・`cursor`・`number`・`no` などの識別子を表す場合に限ってつなぎます。そのため数量・フラグ・状態・地域・`page`・`limit` は同じ名前でもリテラルのままです。`id` は囲んでいるオブジェクト／配列のキー、なければ生成側リクエストのパスの最後のパラメーター以外のセグメント（単数形）を文脈として持ちます。この規則により、`GET /pets/1` の `1` が `GET /me` の `id` につながることはなく、普通のパス単語はパラメーター化されません（既知の秘密値と一致・包含するセグメントを除く）。クライアントが先に送った値のエコーはつなぎません
 - Authorization、Cookie、session / passphrase / private key / access key / OTP / JWT を含む秘密らしい名前のヘッダー・クエリ・ボディ項目は `$inputs.<name>` にし、ワークフローの `inputs` に必須として並べます。入力の型はキャプチャした JSON の型（文字列、整数など）を使います。キャプチャした秘密の値は出力ファイルにも要約にも書きません。同じ値は同じ入力を使います。`text/plain` などのテキストボディでも JSON のオブジェクト／配列として解釈できるものは JSON として扱い、コンテンツタイプはキャプチャしたまま残します。それ以外のテキストボディや、構造化テキストを含む JSON の文字列値が秘密らしいキーを含むときは、その値全体を入力にして警告を出します

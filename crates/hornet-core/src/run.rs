@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use reqwest::Url;
-use reqwest::cookie::Jar;
+use reqwest::cookie::{CookieStore, Jar};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
-use crate::encoding::{encode_form_component, encode_path_segment};
+use crate::encoding::{decode_cookie, encode_form_component, encode_path_segment};
 use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
@@ -53,6 +53,16 @@ impl Session {
         }
         let client = builder.build().map_err(|e| e.to_string())?;
         Ok(Session { client, jar })
+    }
+
+    /// The URL-decoded value of a cookie that would be sent to `url`.
+    fn cookie(&self, url: &Url, name: &str) -> Option<String> {
+        let all = self.jar.cookies(url)?;
+        all.to_str()
+            .ok()?
+            .split("; ")
+            .find_map(|c| c.split_once('=').filter(|(n, _)| *n == name))
+            .map(|(_, v)| decode_cookie(v))
     }
 }
 
@@ -465,7 +475,22 @@ async fn run_step(
     let mut request = MessageData::default();
     let mut query_string = None;
     let mut values = Vec::new();
+    let mut from_cookies = Vec::new();
     for p in parameters(workflow, step, components)? {
+        if let Some(cookie) = p.extensions.get("x-from-cookie") {
+            match (cookie, p.location) {
+                (Value::String(c), Some(ParameterLocation::Header)) => {
+                    from_cookies.push((p.name, c.clone()));
+                }
+                _ => {
+                    return Err(format!(
+                        "parameter `{}`: x-from-cookie must be a cookie name on an `in: header` parameter",
+                        p.name
+                    ));
+                }
+            }
+            continue;
+        }
         let value = to_text(&rt.resolve(&p.value).map_err(|e| e.to_string())?);
         let location = p
             .location
@@ -508,6 +533,27 @@ async fn run_step(
         url.set_query(Some(&q));
     } else if !request.query.is_empty() {
         url.query_pairs_mut().extend_pairs(&request.query);
+    }
+    for (header, cookie) in from_cookies {
+        let session = session.ok_or_else(|| {
+            format!("header `{header}`: x-from-cookie needs `x-cookie-jar: true` on the workflow")
+        })?;
+        let value = session.cookie(&url, &cookie).ok_or_else(|| {
+            format!("header `{header}`: no earlier response set a cookie `{cookie}` for this URL")
+        })?;
+        request.headers.insert(header, value);
+    }
+    // Frameworks also check where a write comes from (Django the Origin,
+    // Rails and Laravel Sec-Fetch-Site), so send what a page of the site would.
+    if session.is_some() && !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE") {
+        for (name, value) in [
+            ("Origin", url.origin().ascii_serialization()),
+            ("Sec-Fetch-Site", "same-origin".into()),
+        ] {
+            if request.header(name).is_none() {
+                request.headers.insert(name.into(), value);
+            }
+        }
     }
 
     let mut body = None;
@@ -854,6 +900,14 @@ mod tests {
                 "      - stepId: a\n        operationId: t\n        requestBody: {payload: {}, replacements: [{target: /x/y, value: 1}]}\n",
                 "not in the payload",
             ),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{name: x, in: query, value: '', x-from-cookie: c}]\n",
+                "must be a cookie name on an `in: header` parameter",
+            ),
+            (
+                "      - stepId: a\n        operationId: t\n        parameters: [{name: x, in: header, value: '', x-from-cookie: c}]\n",
+                "needs `x-cookie-jar: true`",
+            ),
             ("      - {stepId: a, operationId: t}\n", "request failed"),
         ];
         for (steps, want) in cases {
@@ -968,7 +1022,9 @@ mod tests {
         assert!(run_yaml(steps, Some(server.uri())).await.passed);
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|r| !r.headers.contains_key("cookie")));
+        for name in ["cookie", "origin", "sec-fetch-site"] {
+            assert!(requests.iter().all(|r| !r.headers.contains_key(name)));
+        }
     }
 
     #[test]

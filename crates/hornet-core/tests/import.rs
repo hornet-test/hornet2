@@ -5,6 +5,7 @@ mod import_cases {
     use hornet_core::import::{
         Dependency, ImportOptions, ImportResult, OpenApiSource, import_har, parse_har,
     };
+    use hornet_core::model::OrReusable;
     use indexmap::IndexMap;
     use serde::Deserialize;
     use std::collections::BTreeSet;
@@ -40,6 +41,9 @@ mod import_cases {
         /// Whether the workflow must declare `x-cookie-jar: true`.
         #[serde(default)]
         cookie_jar: bool,
+        /// Names of the parameters with `x-from-cookie`, in step order.
+        #[serde(default)]
+        headers_from_cookies: Vec<String>,
     }
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
     struct DepExpect {
@@ -143,6 +147,20 @@ mod import_cases {
             let jar = r.arazzo.workflows[0]
                 .extensions
                 .contains_key("x-cookie-jar");
+            let copied: Vec<_> = r.arazzo.workflows[0]
+                .steps
+                .iter()
+                .flat_map(|s| &s.parameters)
+                .filter_map(|p| match p {
+                    OrReusable::Inline(p) if p.extensions.contains_key("x-from-cookie") => {
+                        Some(p.name.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if copied != case.expect.headers_from_cookies {
+                failures.push(format!("{label}: headers from cookies {copied:?}"));
+            }
             if jar != case.expect.cookie_jar {
                 failures.push(format!("{label}: x-cookie-jar is {jar}"));
             }

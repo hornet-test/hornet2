@@ -1,0 +1,42 @@
+# The cookie-to-header CSRF style of Angular, axios and Laravel. A header
+# parameter with `x-from-cookie: <name>` takes the URL-decoded value the cookie
+# has when the request is sent, so a token that changes with every response
+# stays valid. Writes also say that they come from the same site, which Rails and
+# Laravel check (Sec-Fetch-Site) next to the token. `value` is required by the Parameter Object but not used.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: xsrf, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: w
+      x-cookie-jar: true
+      steps:
+        - stepId: first
+          operationId: listPets
+        - stepId: second
+          operationId: createPet
+          parameters: &xsrf
+            - { name: X-XSRF-TOKEN, in: header, value: "", x-from-cookie: XSRF-TOKEN }
+          successCriteria:
+            - condition: $statusCode == 201
+        - stepId: third
+          operationId: createPet
+          parameters: *xsrf
+          successCriteria:
+            - condition: $statusCode == 201
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /pets }
+    response:
+      status: 200
+      headers: { set-cookie: XSRF-TOKEN=one%3D%3D; Path=/ }
+  - request: { method: POST, path: /pets, headers: { x-xsrf-token: one==, sec-fetch-site: same-origin, cookie: XSRF-TOKEN=one%3D%3D } }
+    response:
+      status: 201
+      headers: { set-cookie: XSRF-TOKEN=two%2B1; Path=/ }
+  - request: { method: POST, path: /pets, headers: { x-xsrf-token: two+1, cookie: XSRF-TOKEN=two%2B1 } }
+    response: { status: 201 }
+expect:
+  passed: true
+  steps: { first: true, second: true, third: true }

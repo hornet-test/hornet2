@@ -35,6 +35,7 @@ pub(crate) struct Entry {
 pub(crate) struct RawStep {
     pub method: String,
     pub origin: String,
+    pub host: String,
     pub raw_segments: Vec<String>,
     pub decoded_segments: Vec<String>,
     pub query: Vec<(String, String)>,
@@ -44,9 +45,8 @@ pub(crate) struct RawStep {
     pub body: BodyKind,
     pub status: u16,
     pub resp_headers: Vec<(String, String)>,
-    /// Name and value of every cookie set by the response or by a redirect
-    /// that led to it.
-    pub set_cookies: Vec<(String, String)>,
+    /// Every cookie set by the response or by a redirect that led to it.
+    pub set_cookies: Vec<SetCookie>,
     /// Fields of an HTML response that later requests may send back.
     pub page_fields: Vec<PageField>,
     pub resp_content_type: Option<String>,
@@ -240,11 +240,12 @@ pub(crate) fn parse_entry(
 fn parse_request_body(
     post: Option<&HarPostData>,
     header_ct: Option<&str>,
+    had_body: bool,
 ) -> (BodyKind, Option<String>) {
     let Some(post) = post else {
         // Browsers leave out bodies they no longer hold, uploads above all.
         let body = match header_ct.map(str::trim) {
-            Some(ct) if !ct.is_empty() => BodyKind::Omitted(format!(
+            Some(ct) if had_body || ct.starts_with("multipart/") => BodyKind::Omitted(format!(
                 "request body (`{}`) is missing from the capture",
                 base_mime(ct)
             )),
@@ -404,16 +405,76 @@ fn parse_response_body(
     )
 }
 
+/// A `Set-Cookie` header: which hosts receive the cookie, or no longer do.
+#[derive(Clone)]
+pub(crate) struct SetCookie {
+    name: String,
+    host: String,
+    domain: Option<String>,
+    cleared: bool,
+}
+
 /// Cookies set by one response. HAR writers may join several `Set-Cookie`
 /// headers with newlines.
-fn set_cookies(headers: &[(String, String)]) -> impl Iterator<Item = (String, String)> {
+fn set_cookies(url: &Url, headers: &[(String, String)]) -> Vec<SetCookie> {
+    let parse = |line: &str| {
+        let mut parts = line.split(';').map(str::trim);
+        let (name, value) = parts.next()?.split_once('=')?;
+        let mut cookie = SetCookie {
+            name: name.trim().into(),
+            host: url.host_str().unwrap_or_default().into(),
+            domain: None,
+            cleared: value.trim().is_empty(),
+        };
+        for (key, value) in parts.filter_map(|p| p.split_once('=')) {
+            match key.trim().to_ascii_lowercase().as_str() {
+                "domain" => {
+                    cookie.domain = Some(value.trim_start_matches('.').to_ascii_lowercase());
+                }
+                "max-age" => cookie.cleared |= value.parse::<i64>().is_ok_and(|age| age <= 0),
+                "expires" => cookie.cleared |= value.contains("1970"),
+                _ => {}
+            }
+        }
+        Some(cookie)
+    };
     headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
         .flat_map(|(_, v)| v.lines())
-        .filter_map(|line| line.split(';').next()?.split_once('='))
-        .map(|(k, v)| (k.trim().into(), v.trim().trim_matches('"').to_string()))
-        .filter(|(_, v)| !v.is_empty())
+        .filter_map(parse)
+        .collect()
+}
+
+/// Which cookie names the replayed session holds, and the step that first set
+/// each of them. A later response may change the value; the jar follows it.
+#[derive(Default)]
+pub(crate) struct JarNames(Vec<(SetCookie, usize)>);
+
+impl JarNames {
+    pub(crate) fn apply(&mut self, step: usize, cookies: &[SetCookie]) {
+        for c in cookies {
+            let same = |(o, _): &(SetCookie, usize)| {
+                o.name == c.name && o.domain == c.domain && (c.domain.is_some() || o.host == c.host)
+            };
+            if c.cleared {
+                self.0.retain(|o| !same(o));
+            } else if !self.0.iter().any(same) {
+                self.0.push((c.clone(), step));
+            }
+        }
+    }
+
+    pub(crate) fn provider(&self, name: &str, host: &str) -> Option<usize> {
+        let reaches = |c: &SetCookie| match &c.domain {
+            Some(d) => host == d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')),
+            None => host == c.host,
+        };
+        self.0
+            .iter()
+            .find(|(c, _)| c.name == name && reaches(c))
+            .map(|(_, step)| *step)
+    }
 }
 
 fn page_fields(html: &str) -> Vec<PageField> {
@@ -465,6 +526,10 @@ fn sent_values(step: &RawStep) -> Vec<String> {
     out
 }
 
+pub(crate) fn lacks_cookies(step: &RawStep) -> bool {
+    step.cookies.is_empty() && step.set_cookies.is_empty()
+}
+
 /// Pages are noise unless the flow depends on them: keeps a page only when it
 /// is the first to provide a cookie or a hidden field that a kept later
 /// request sends.
@@ -472,11 +537,24 @@ fn drop_unused_pages(
     steps: Vec<(RawStep, bool)>,
     skipped: &mut IndexMap<String, usize>,
 ) -> Vec<RawStep> {
-    let (mut cookie_from, mut field_from) = (HashMap::new(), HashMap::new());
+    let (mut jar, mut field_from) = (JarNames::default(), HashMap::new());
+    let mut cookie_from: Vec<Vec<usize>> = Vec::new();
+    let no_cookies = steps.iter().all(|(s, _)| lacks_cookies(s));
+    let first_page: HashMap<String, usize> = steps
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, (_, page))| *page)
+        .map(|(i, (s, _))| (s.origin.clone(), i))
+        .collect();
     for (i, (step, _)) in steps.iter().enumerate() {
-        for cookie in &step.set_cookies {
-            cookie_from.entry(cookie.clone()).or_insert(i);
-        }
+        let providers = step.cookies.iter();
+        cookie_from.push(
+            providers
+                .filter_map(|(name, _)| jar.provider(name, &step.host))
+                .collect(),
+        );
+        jar.apply(i, &step.set_cookies);
         for f in &step.page_fields {
             if super::infer::links_without_name(&f.value) {
                 field_from.entry(f.value.clone()).or_insert(i);
@@ -490,8 +568,18 @@ fn drop_unused_pages(
             bump(skipped, "static");
             continue;
         }
-        needed.extend(step.cookies.iter().filter_map(|c| cookie_from.get(c)));
+        needed.extend(&cookie_from[i]);
         needed.extend(sent_values(&step).iter().filter_map(|v| field_from.get(v)));
+        // Without cookies in the capture, the session's first page is the best
+        // guess for where the CSRF cookie comes from.
+        if no_cookies
+            && step
+                .headers
+                .iter()
+                .any(|(n, _)| super::infer::usual_cookie(n).is_some())
+        {
+            needed.extend(first_page.get(&step.origin));
+        }
         out.push(step);
     }
     out.reverse();
@@ -561,7 +649,7 @@ pub(crate) fn build_raw_steps(
         }
         let start = &entries[i];
         let (mut cur, mut redirects, mut unmatched) = (i, 0, false);
-        let mut cookies_set: Vec<_> = set_cookies(&start.resp_headers).collect();
+        let mut cookies_set = set_cookies(&start.url, &start.resp_headers);
         while matches!(entries[cur].status, 301 | 302 | 303 | 307 | 308) {
             let Some(loc) = entries[cur].redirect.clone() else {
                 break;
@@ -582,7 +670,7 @@ pub(crate) fn build_raw_steps(
                 used[next] = true;
                 redirects += 1;
                 cur = next;
-                cookies_set.extend(set_cookies(&entries[cur].resp_headers));
+                cookies_set.extend(set_cookies(&entries[cur].url, &entries[cur].resp_headers));
             } else {
                 unmatched = true;
                 break;
@@ -663,8 +751,11 @@ pub(crate) fn build_raw_steps(
                 headers.push((name.clone(), value.clone()));
             }
         }
-        let (body, content_type) =
-            parse_request_body(start.post.as_ref(), header(&start.headers, "content-type"));
+        let (body, content_type) = parse_request_body(
+            start.post.as_ref(),
+            header(&start.headers, "content-type"),
+            header(&start.headers, "content-length").is_some_and(|n| n.trim() != "0"),
+        );
         let (mut resp_body, mut resp_content_type) =
             parse_response_body(fin.resp_content.as_ref(), &fin.resp_headers);
         let page_fields = match &resp_body {
@@ -683,6 +774,7 @@ pub(crate) fn build_raw_steps(
         let step = RawStep {
             method: start.method.clone(),
             origin,
+            host: start.url.host_str().unwrap_or_default().into(),
             raw_segments,
             decoded_segments,
             query,

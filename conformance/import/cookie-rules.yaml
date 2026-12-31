@@ -1,0 +1,13 @@
+# Which responses the replay needs for its cookies. A page that only refreshes a
+# cookie is dropped (Laravel does so on every response); the page that sets it
+# again after a response deleted it is kept. `Domain` lets a cookie reach a
+# subdomain; the host-only `seen` cookie of another host stays an input.
+har: captures/cookie-rules.har
+expect:
+  steps: 5
+  skipped: {static: 1}
+  dependencies: []
+  inputs: [seen]
+  cookieJar: true
+  headersFromCookies: [X-CSRFToken, X-CSRFToken, X-CSRFToken]
+  forbidden: [TokenValueAAAA0001, TokenValueBBBB0002, TokenValueCCCC0004, HostOnlyValue0001, OtherHostValue0003]

@@ -1,0 +1,12 @@
+# The same without cookies: X-XSRF-TOKEN is assumed to come from XSRF-TOKEN,
+# and the first page is kept because it probably starts the session.
+har: captures/xsrf-cookie-no-cookies.har
+expect:
+  steps: 3
+  dependencies:
+    - {consumer: delete-api-orders-order-id, producer: post-api-orders, output: id}
+  inputs: []
+  warnings_contain: [no cookies]
+  cookieJar: true
+  headersFromCookies: [X-XSRF-TOKEN, X-XSRF-TOKEN]
+  forbidden: [FirstXsrf0001, SecondXsrf0002, SessionValue0001]

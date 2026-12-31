@@ -1,0 +1,11 @@
+# A script copies the XSRF-TOKEN cookie, URL-decoded, into a header; the token
+# changes with each write, so the header is read from the cookie jar.
+har: captures/xsrf-cookie.har
+expect:
+  steps: 3
+  dependencies:
+    - {consumer: delete-api-orders-order-id, producer: post-api-orders, output: id}
+  inputs: []
+  cookieJar: true
+  headersFromCookies: [X-XSRF-TOKEN, X-XSRF-TOKEN]
+  forbidden: [FirstXsrf0001, SecondXsrf0002, SessionValue0001]
