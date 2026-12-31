@@ -9,10 +9,12 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use reqwest::Url;
+use reqwest::cookie::Jar;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -31,6 +33,27 @@ pub struct RunOptions {
     /// Sends every request to this base URL instead of the OpenAPI servers.
     pub base_url: Option<String>,
     pub client: reqwest::Client,
+    /// Ignore proxy settings in the clients made for `x-cookie-jar` workflows.
+    pub no_proxy: bool,
+}
+
+/// The client and cookies of one browser-like session (`x-cookie-jar`).
+#[derive(Clone)]
+struct Session {
+    client: reqwest::Client,
+    jar: Arc<Jar>,
+}
+
+impl Session {
+    fn new(opts: &RunOptions) -> Result<Self, String> {
+        let jar = Arc::new(Jar::default());
+        let mut builder = reqwest::Client::builder().cookie_provider(jar.clone());
+        if opts.no_proxy {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build().map_err(|e| e.to_string())?;
+        Ok(Session { client, jar })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,13 +107,31 @@ pub async fn run_workflow(
     opts: &RunOptions,
 ) -> WorkflowReport {
     let ctx = Ctx { doc, sources, opts };
-    ctx.workflow(workflow_id.to_string(), inputs, 0).await
+    ctx.workflow(workflow_id.to_string(), inputs, Scope::default())
+        .await
 }
 
 struct Ctx<'a> {
     doc: &'a ArazzoDocument,
     sources: &'a Sources,
     opts: &'a RunOptions,
+}
+
+/// Where a workflow runs: how deeply it is nested and in which session.
+#[derive(Default)]
+struct Scope {
+    depth: usize,
+    session: Option<Session>,
+}
+
+impl Scope {
+    /// The scope of a workflow called from this one, which shares its session.
+    fn nested(&self) -> Self {
+        Scope {
+            depth: self.depth + 1,
+            session: self.session.clone(),
+        }
+    }
 }
 
 /// What happens after a step ran.
@@ -111,7 +152,7 @@ impl<'a> Ctx<'a> {
         &'a self,
         workflow_id: String,
         inputs: Value,
-        depth: usize,
+        mut scope: Scope,
     ) -> Pin<Box<dyn Future<Output = WorkflowReport> + 'a>> {
         Box::pin(async move {
             let mut report = WorkflowReport {
@@ -126,9 +167,19 @@ impl<'a> Ctx<'a> {
                 report.error = Some(format!("no workflow with workflowId `{workflow_id}`"));
                 return report;
             };
-            if depth > MAX_DEPTH {
+            if scope.depth > MAX_DEPTH {
                 report.error = Some(format!("workflows nest deeper than {MAX_DEPTH} levels"));
                 return report;
+            }
+            let wants_jar = workflow.extensions.get("x-cookie-jar") == Some(&Value::Bool(true));
+            if wants_jar && scope.session.is_none() {
+                match Session::new(self.opts) {
+                    Ok(s) => scope.session = Some(s),
+                    Err(e) => {
+                        report.error = Some(e);
+                        return report;
+                    }
+                }
             }
             let mut rt = Runtime {
                 inputs,
@@ -150,7 +201,7 @@ impl<'a> Ctx<'a> {
                     report.error = Some(format!("stopped after {MAX_STEP_RUNS} step runs"));
                     return report;
                 }
-                let sr = self.step(workflow, step, &mut rt, depth).await;
+                let sr = self.step(workflow, step, &mut rt, &scope).await;
                 let passed = sr.passed;
                 report.steps.push(sr);
                 let next = match self.next(workflow, step, index, passed, &rt, &mut retries) {
@@ -164,14 +215,14 @@ impl<'a> Ctx<'a> {
                     Next::Step(i) => index = i,
                     Next::End { passed } => break passed,
                     Next::Transfer(id) => {
-                        let target = self.workflow(id, json!({}), depth + 1).await;
+                        let target = self.workflow(id, json!({}), scope.nested()).await;
                         let passed = target.passed;
                         report.transferred_to = Some(Box::new(target));
                         break passed;
                     }
                     Next::Retry { after, workflow } => {
                         if let Some(id) = workflow {
-                            let w = self.workflow(id.clone(), json!({}), depth + 1).await;
+                            let w = self.workflow(id.clone(), json!({}), scope.nested()).await;
                             rt.workflows.insert(id, values(&w));
                         }
                         if after > 0.0 {
@@ -204,7 +255,7 @@ impl<'a> Ctx<'a> {
         workflow: &Workflow,
         step: &Step,
         rt: &mut Runtime,
-        depth: usize,
+        scope: &Scope,
     ) -> StepReport {
         let started = Instant::now();
         let mut sr = StepReport {
@@ -219,24 +270,12 @@ impl<'a> Ctx<'a> {
             workflow: None,
             error: None,
         };
-        let components = self.doc.components.as_ref();
         let result = match (step.targets().len(), &step.workflow_id) {
             (1, Some(id)) => {
-                self.workflow_step(workflow, step, id, rt, depth, &mut sr)
+                self.workflow_step(workflow, step, id, rt, scope, &mut sr)
                     .await
             }
-            _ => {
-                run_step(
-                    workflow,
-                    step,
-                    components,
-                    self.sources,
-                    self.opts,
-                    rt,
-                    &mut sr,
-                )
-                .await
-            }
+            _ => run_step(workflow, step, self, scope.session.as_ref(), rt, &mut sr).await,
         };
         sr.duration_ms = started.elapsed().as_millis() as u64;
         if let Err(e) = result {
@@ -254,7 +293,7 @@ impl<'a> Ctx<'a> {
         step: &Step,
         id: &str,
         rt: &mut Runtime,
-        depth: usize,
+        scope: &Scope,
         sr: &mut StepReport,
     ) -> Result<(), String> {
         let mut inputs = serde_json::Map::new();
@@ -262,7 +301,7 @@ impl<'a> Ctx<'a> {
             inputs.insert(p.name, rt.resolve(&p.value).map_err(|e| e.to_string())?);
         }
         let nested = self
-            .workflow(id.to_string(), Value::Object(inputs), depth + 1)
+            .workflow(id.to_string(), Value::Object(inputs), scope.nested())
             .await;
         rt.workflows.insert(id.to_string(), values(&nested));
         rt.outputs = nested.outputs.clone();
@@ -396,12 +435,13 @@ fn step_outputs(step: &Step, rt: &mut Runtime, sr: &mut StepReport) -> Result<()
 async fn run_step(
     workflow: &Workflow,
     step: &Step,
-    components: Option<&Components>,
-    sources: &Sources,
-    opts: &RunOptions,
+    ctx: &Ctx<'_>,
+    session: Option<&Session>,
     rt: &mut Runtime,
     sr: &mut StepReport,
 ) -> Result<(), String> {
+    let (sources, opts) = (ctx.sources, ctx.opts);
+    let components = ctx.doc.components.as_ref();
     let (method, base, mut path, op) = match crate::respect::x_operation(step, rt) {
         Some(x) => {
             let x = x?;
@@ -500,8 +540,19 @@ async fn run_step(
     rt.url = Some(url.to_string());
     rt.method = Some(method.clone());
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let mut req = opts.client.request(method, url);
+    let client = session.map_or(&opts.client, |s| &s.client);
+    let mut req = client.request(method, url.clone());
     for (k, v) in &request.headers {
+        // An explicit Cookie header would replace the jar's cookies, so the
+        // step's own cookies go into the jar.
+        if let Some(s) = session
+            && k.eq_ignore_ascii_case("cookie")
+        {
+            for cookie in v.split("; ") {
+                s.jar.add_cookie_str(&format!("{cookie}; Path=/"), &url);
+            }
+            continue;
+        }
         req = req.header(k, v);
     }
     if let Some(b) = body {
@@ -633,6 +684,17 @@ fn output(value: &OutputValue, rt: &Runtime) -> Result<Value, String> {
                 Err(many) => Value::Array(many),
             })
         }
+        OutputValue::Selector(s) if s.selector_type.name() == "xpath" => {
+            let ctx = rt
+                .resolve(&Value::String(s.context.clone()))
+                .map_err(|e| e.to_string())?;
+            let mut found = crate::html::select(&to_text(&ctx), &s.selector)?;
+            match found.len() {
+                0 => Err(format!("`{}` matched nothing", s.selector)),
+                1 => Ok(Value::String(found.remove(0))),
+                _ => Ok(found.into()),
+            }
+        }
         OutputValue::Selector(s) => Err(format!(
             "selector type `{}` is not supported yet",
             s.selector_type.name()
@@ -757,6 +819,7 @@ mod tests {
         let opts = RunOptions {
             base_url,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            no_proxy: true,
         };
         run_workflow(&doc, &sources, "w", json!({}), &opts).await
     }
@@ -871,7 +934,7 @@ mod tests {
             step.error
                 .as_deref()
                 .unwrap()
-                .contains("`xpath` is not supported")
+                .contains("`//a` is not supported")
         );
     }
 
@@ -891,6 +954,21 @@ mod tests {
         assert!(r.passed, "{r:?}");
         assert!(url.ends_with("/t?page=2&api_key=***"), "{url}");
         assert!(!serde_json::to_string(&r).unwrap().contains("top-secret"));
+    }
+
+    #[tokio::test]
+    async fn keeps_no_cookies_without_the_extension() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).insert_header("set-cookie", "sid=1; Path=/"))
+            .mount(&server)
+            .await;
+        let steps = "      - {stepId: a, operationId: t}\n      - {stepId: b, operationId: t}\n";
+        assert!(run_yaml(steps, Some(server.uri())).await.passed);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| !r.headers.contains_key("cookie")));
     }
 
     #[test]

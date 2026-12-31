@@ -1,0 +1,71 @@
+# A browser-like session. Arazzo has no cookie handling between steps, so a
+# workflow opts in with `x-cookie-jar: true`: cookies from responses (also from
+# redirects) and `in: cookie` parameters are sent on later requests. The CSRF
+# token comes from an HTML attribute (Arazzo 1.1.0, Selector Object, xpath).
+arazzo:
+  arazzo: 1.1.0
+  info: { title: session, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: session
+      x-cookie-jar: true
+      steps:
+        - stepId: page
+          x-operation: { method: get, url: "{$inputs.base}/login" }
+          successCriteria:
+            - condition: $statusCode == 200
+          outputs:
+            csrf:
+              context: $response.body
+              selector: (//input[@name='_csrf']/@value)[1]
+              type: xpath
+        - stepId: login
+          x-operation: { method: post, url: "{$inputs.base}/login" }
+          requestBody:
+            contentType: application/json
+            payload: { csrf: $steps.page.outputs.csrf }
+          successCriteria:
+            - condition: $statusCode == 200
+        - stepId: nested
+          workflowId: me
+        - stepId: other
+          x-operation: { method: get, url: "{$inputs.base}/other" }
+          parameters:
+            - { name: sid, in: cookie, value: mine }
+          successCriteria:
+            - condition: $statusCode == 200
+      outputs:
+        csrf: $steps.page.outputs.csrf
+    - workflowId: me
+      steps:
+        - stepId: pets
+          operationId: listPets
+          successCriteria:
+            - condition: $statusCode == 200
+workflowId: session
+inputs: { base: MOCK }
+exchanges:
+  - request: { method: GET, path: /login }
+    response:
+      status: 200
+      headers: { set-cookie: sid=first; Path=/; HttpOnly }
+      body: '<form><input type="hidden" name="_csrf" value="t&#43;1"></form>'
+  - request:
+      method: POST
+      path: /login
+      headers: { cookie: sid=first }
+      body: { csrf: t+1 }
+    response:
+      status: 303
+      headers: { location: /home, set-cookie: sid=second; Path=/ }
+  - request: { method: GET, path: /home, headers: { cookie: sid=second } }
+    response: { status: 200 }
+  - request: { method: GET, path: /pets, headers: { cookie: sid=second } }
+    response: { status: 200, body: [] }
+  - request: { method: GET, path: /other, headers: { cookie: sid=mine } }
+    response: { status: 200 }
+expect:
+  passed: true
+  steps: { page: true, login: true, nested: true, other: true }
+  outputs: { csrf: t+1 }

@@ -1,0 +1,21 @@
+# A selector that finds nothing fails the step that declares the output
+# instead of handing an empty value to a later request.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: t, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: page
+          operationId: listPets
+          outputs:
+            csrf: { context: $response.body, selector: "//input[@name='_csrf']/@value", type: xpath }
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /pets }
+    response: { status: 200, body: <p>no form</p> }
+expect:
+  passed: false
+  steps: { page: false }
