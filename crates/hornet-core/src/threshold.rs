@@ -213,7 +213,7 @@ impl Threshold {
 }
 
 fn percent(part: u64, of: u64) -> Option<f64> {
-    (of > 0).then(|| part as f64 * 100.0 / of as f64)
+    (of > 0).then_some(part as f64 * 100.0 / of as f64)
 }
 
 #[cfg(test)]
