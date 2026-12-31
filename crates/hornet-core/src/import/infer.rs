@@ -54,6 +54,8 @@ pub(crate) struct Atom {
     pub kind: Option<JsonKind>,
     pub secret: bool,
     pub force_input: bool,
+    /// The value is a number that is unique only within its parent.
+    numbered: bool,
 }
 
 pub(crate) struct PathModel {
@@ -117,6 +119,8 @@ struct Producer {
     owner: Option<String>,
     /// The request path of the step, to tell a resource's own version.
     path: String,
+    /// Where in the JSON body the value sits.
+    tokens: Vec<String>,
     value: String,
     kind: PKind,
     order: usize,
@@ -213,6 +217,7 @@ fn low_info_name_is_identifier(hint: &str) -> bool {
                 | "reference"
                 | "cursor"
                 | "number"
+                | "iid"
                 | "no"
                 | "token"
                 | "handle"
@@ -220,6 +225,52 @@ fn low_info_name_is_identifier(hint: &str) -> bool {
                 | "login"
         )
     })
+}
+
+/// `number` (GitHub, Gitea) and `iid` (GitLab) count within a parent, and
+/// URLs use them where the object also has a global `id`.
+fn is_number_name(hint: &str) -> bool {
+    matches!(words(hint).join(" ").as_str(), "number" | "iid")
+}
+
+/// A date with a time says when, not which: it needs an agreeing name.
+fn is_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 19
+        && (b[..10].iter().enumerate()).all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+        && matches!(b[10], b'T' | b' ')
+}
+
+/// Whether a value belongs to a resource that is only mentioned by an item of
+/// a list, such as the brand of the third product.
+fn is_aside(tokens: &[String]) -> bool {
+    let index = |t: &String| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    tokens.iter().position(index).is_some_and(|i| {
+        tokens[i + 1..]
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|t| !index(t) && !in_words(WRAPPERS, &t.to_ascii_lowercase()))
+    })
+}
+
+/// The collection a path segment picks an item from, when its name is plural.
+fn collection_of(segments: &[String], i: usize) -> Option<String> {
+    let before = segments.get(i.checked_sub(1)?)?;
+    let one = context_key(before)?;
+    (one != camel(&words(before))).then_some(one)
+}
+
+/// `/milestones/v1.1` names one milestone; `/projects/v2` may be a version.
+fn is_item_name(segments: &[String], i: usize) -> bool {
+    let digit = |s: &str| s.bytes().any(|b| b.is_ascii_digit());
+    collection_of(segments, i).is_some() && segments[i].contains('.') && digit(&segments[i])
 }
 
 fn is_user_name(hint: &str) -> bool {
@@ -460,8 +511,9 @@ fn set_json(root: &mut Value, tokens: &[String], value: Value) -> bool {
 
 pub(crate) fn template_resource(template: &str) -> Option<String> {
     let segs = split_path(template);
-    for seg in segs.iter().rev() {
-        if seg.is_empty() || (seg.starts_with('{') && seg.ends_with('}')) {
+    for (i, seg) in segs.iter().enumerate().rev() {
+        let param = seg.starts_with('{') && seg.ends_with('}');
+        if seg.is_empty() || param || is_item_name(&segs, i) {
             continue;
         }
         return context_key(&crate::encoding::percent_decode(seg, false));
@@ -469,15 +521,22 @@ pub(crate) fn template_resource(template: &str) -> Option<String> {
     None
 }
 
-fn request_resource(step: &RawStep, matched: Option<&Matched>) -> Option<String> {
+fn request_resource(
+    step: &RawStep,
+    matched: Option<&Matched>,
+    word_keys: &[Option<String>],
+) -> Option<String> {
     if let Some(m) = matched {
         return template_resource(&m.path_template);
     }
-    step.decoded_segments
-        .iter()
+    let segments = &step.decoded_segments;
+    (0..segments.len())
         .rev()
-        .find(|s| !s.is_empty() && !looks_like_identifier(s))
-        .and_then(|s| context_key(s))
+        .find(|&i| {
+            let named = matches!(word_keys.get(i), Some(Some(_))) || is_item_name(segments, i);
+            !segments[i].is_empty() && !looks_like_identifier(&segments[i]) && !named
+        })
+        .and_then(|i| context_key(&segments[i]))
 }
 
 fn enclosing_key(tokens: &[String]) -> Option<String> {
@@ -503,6 +562,17 @@ fn leaf_owner(leaf: &Leaf, fallback: &Option<String>) -> Option<String> {
         .or_else(|| fallback.clone())
 }
 
+/// The name of one value of a list: `entry_ids: [5]` holds an entry's id.
+fn item_hint(leaf: &Leaf) -> Option<String> {
+    let digits = |t: &String| t.bytes().all(|b| b.is_ascii_digit());
+    let mut name = words(&leaf.hint);
+    if !leaf.tokens.last().is_some_and(digits) || name.last()? != "ids" {
+        return None;
+    }
+    singularize_last(&mut name);
+    Some(camel(&name))
+}
+
 fn leaf_context(leaf: &Leaf, fallback: &Option<String>) -> Option<String> {
     (words(&leaf.hint) == ["id"])
         .then(|| leaf_owner(leaf, fallback))
@@ -525,6 +595,7 @@ fn atom(
         kind,
         secret,
         force_input: false,
+        numbered: false,
     }
 }
 
@@ -537,7 +608,7 @@ pub(crate) fn build_model(
 ) -> (RequestModel, Vec<Atom>) {
     let mut atoms = Vec::new();
     let mut used_params = HashSet::new();
-    let resource = request_resource(step, matched);
+    let resource = request_resource(step, matched, word_keys);
     let mut path = Vec::new();
     for i in 0..step.raw_segments.len() {
         let decoded = step.decoded_segments.get(i).cloned().unwrap_or_default();
@@ -655,13 +726,28 @@ pub(crate) fn build_model(
         BodyKind::Json(value) => {
             let mut leaves = Vec::new();
             collect_leaves(value, "body", &mut leaves);
-            for leaf in leaves {
+            // `/entries/delete` with `ids` is about entries.
+            let segments = &step.decoded_segments;
+            let collection = (1..=segments.len())
+                .rev()
+                .find_map(|i| collection_of(segments, i))
+                .or_else(|| resource.clone());
+            for mut leaf in leaves {
+                // Directus calls the ids of a bulk request `keys`.
+                let keys = matches!(&leaf.tokens[..], [key, _] if key == "keys");
+                let hint = item_hint(&leaf).or(keys.then(|| "id".into()));
+                let one_of_many = hint.is_some();
+                leaf.hint = hint.unwrap_or(leaf.hint);
                 let kind = Some(if leaf.kind == PKind::JsonString {
                     JsonKind::String
                 } else {
                     JsonKind::Number
                 });
-                let context = leaf_context(&leaf, &resource);
+                let context = if leaf.hint == "id" && one_of_many {
+                    collection.clone()
+                } else {
+                    leaf_context(&leaf, &resource)
+                };
                 let secret_text =
                     leaf.kind == PKind::JsonString && mentions_secret_key(&leaf.value);
                 let mut a = atom(
@@ -818,6 +904,8 @@ pub(crate) struct Builder {
     sent: HashMap<String, Vec<(String, Option<String>)>>,
     /// Words in request paths that no response had provided.
     path_words: HashSet<String>,
+    /// Lower-case names of the resources in request paths.
+    resources: HashSet<String>,
     pub(crate) secrets: HashSet<String>,
     jar: JarNames,
     /// Whether a later step relies on cookies set by earlier responses.
@@ -834,8 +922,13 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
-    pub(crate) fn new(secrets: HashSet<String>) -> Self {
+    pub(crate) fn new(secrets: HashSet<String>, steps: &[RawStep]) -> Self {
+        let resources = (steps.iter().flat_map(|s| &s.decoded_segments))
+            .filter(|s| !looks_like_identifier(s))
+            .filter_map(|s| Some(context_key(s)?.to_ascii_lowercase()))
+            .collect();
         Self {
+            resources,
             steps: Vec::new(),
             producer_order: 0,
             producers: Vec::new(),
@@ -908,6 +1001,75 @@ impl Builder {
         (self.producers[pi].step_id.clone(), name)
     }
 
+    /// `bookingid` as `bookingId` when the capture has a `/booking` path.
+    fn split_id(&self, hint: String) -> String {
+        let joined = words(&hint).concat();
+        match joined.strip_suffix("id") {
+            Some(stem) if !is_id_name(&hint) && self.resources.contains(stem) => {
+                format!("{stem}Id")
+            }
+            _ => hint,
+        }
+    }
+
+    /// Whether an earlier object goes by these two names together, as a
+    /// repository does by its owner and name. People choose such names, so
+    /// they stay as they are: a link could only say "the third of the list",
+    /// which is another repository as soon as one is added.
+    fn names_pair(&self, owner: &str, name: &str) -> bool {
+        let with = |value: &str| {
+            let found = self.by_value.get(value).into_iter().flatten();
+            found.map(|&i| &self.producers[i])
+        };
+        with(name).any(|n| {
+            words(&n.hint) == ["name"]
+                && with(owner).any(|o| {
+                    let object = &n.tokens[..n.tokens.len().saturating_sub(1)];
+                    o.step_index == n.step_index
+                        && o.tokens.len() == object.len() + 2
+                        && o.tokens.starts_with(object)
+                        && (is_user_name(&o.hint) || words(&o.hint) == ["name"])
+                })
+        })
+    }
+
+    /// Reads what single values cannot tell from the rest of the request: ids
+    /// in one lower-case word, and bodies that name a resource of the path's
+    /// kind by its repository and number.
+    pub(crate) fn relate(&self, step: &RawStep, atoms: &mut Vec<Atom>) {
+        for a in atoms.iter_mut() {
+            a.hint = self.split_id(std::mem::take(&mut a.hint));
+        }
+        let segments = &step.decoded_segments;
+        let item = (0..segments.len())
+            .rev()
+            .filter(|&i| looks_like_identifier(&segments[i]))
+            .find_map(|i| collection_of(segments, i));
+        let parents: Vec<(Vec<String>, String)> = atoms
+            .iter()
+            .filter(|a| matches!(a.hint.as_str(), "repo" | "repository" | "project"))
+            .filter_map(|a| match &a.loc {
+                Loc::Json(at) => Some((at[..at.len() - 1].to_vec(), a.value.clone())),
+                _ => None,
+            })
+            .collect();
+        for (object, name) in parents {
+            let beside = |a: &Atom| match &a.loc {
+                Loc::Json(t) => t.len() == object.len() + 1 && t.starts_with(&object),
+                _ => false,
+            };
+            for a in atoms.iter_mut().filter(|a| beside(a)) {
+                if matches!(a.hint.as_str(), "number" | "index" | "iid") && item.is_some() {
+                    a.numbered = true;
+                    a.context.clone_from(&item);
+                }
+            }
+            // What must become an input still does.
+            let input = |a: &Atom| a.secret || a.force_input || expression_like(&a.value);
+            atoms.retain(|a| input(a) || !(beside(a) && self.names_pair(&a.value, &name)));
+        }
+    }
+
     /// Resolves a captured value to `(expression, producer)`. Producers are
     /// indexed by value; among producers holding the value, matching context
     /// and then agreeing names win, then capture order.
@@ -933,13 +1095,20 @@ impl Builder {
         }
         let low = low_info(&a.value);
         let candidates: Vec<usize> = self.by_value.get(&a.value).cloned().unwrap_or_default();
-        let mut best: Option<(usize, (bool, bool, usize, usize))> = None;
+        let mut best = None;
         for pi in candidates {
             let p = &self.producers[pi];
             if !kind_compatible(a.kind, p.kind) {
                 continue;
             }
-            let own_key = identifies(&a.hint, &a.context, &p.hint, &p.owner);
+            let own_key = if a.numbered {
+                is_number_name(&p.hint) && p.owner == a.context
+            } else {
+                identifies(&a.hint, &a.context, &p.hint, &p.owner)
+            };
+            if a.numbered && !own_key {
+                continue;
+            }
             let agree = own_key || names_match(&a.hint, &a.context, &p.hint, &p.context);
             // Sent back to the resource it was read from, as optimistic
             // locking asks for.
@@ -956,8 +1125,13 @@ impl Builder {
             if number && !agree && !low_info_name_is_identifier(&p.hint) {
                 continue;
             }
+            if !agree && is_timestamp(&a.value) {
+                continue;
+            }
             let ctx = own_key || context_matches(&a.hint, &a.context, &p.hint, &p.context);
-            let key = (!ctx, !agree, p.step_index, p.order);
+            let numbered = matches!(a.loc, Loc::Path(_)) && is_number_name(&p.hint);
+            let aside = is_aside(&p.tokens);
+            let key = (!ctx, !agree, aside, p.step_index, !numbered, p.order);
             if best.is_none_or(|(_, best_key)| key < best_key) {
                 best = Some((pi, key));
             }
@@ -992,7 +1166,10 @@ impl Builder {
         let segments = &step.decoded_segments;
         let mut out = vec![None; segments.len()];
         for (i, word) in segments.iter().enumerate().skip(1) {
-            if looks_like_identifier(word) || self.path_words.contains(word) {
+            let named = segments
+                .get(i + 1)
+                .is_some_and(|n| self.names_pair(word, n));
+            if looks_like_identifier(word) || self.path_words.contains(word) || named {
                 continue;
             }
             let collection = context_key(&segments[i - 1]);
@@ -1064,7 +1241,9 @@ impl Builder {
             }),
             _ => {}
         }
-        for l in leaves {
+        for mut l in leaves {
+            l.hint = item_hint(&l).unwrap_or(l.hint);
+            l.hint = self.split_id(l.hint);
             let (context, owner) = (leaf_context(&l, &resource), leaf_owner(&l, &resource));
             if self.already_sent(&l.value, &l.hint, &context, &owner) {
                 continue;
@@ -1086,6 +1265,7 @@ impl Builder {
                 context,
                 owner,
                 path: path.clone(),
+                tokens: l.tokens,
                 value: l.value,
                 kind: l.kind,
                 order: self.producer_order,
@@ -1114,6 +1294,7 @@ impl Builder {
                 context,
                 owner: None,
                 path: path.clone(),
+                tokens: Vec::new(),
                 value: value.clone(),
                 kind: PKind::Text,
                 order: self.producer_order,
@@ -1137,6 +1318,7 @@ impl Builder {
                 context: None,
                 owner: None,
                 path: path.clone(),
+                tokens: Vec::new(),
                 value: f.value.clone(),
                 kind: PKind::Text,
                 order: self.producer_order,

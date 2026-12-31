@@ -1,0 +1,31 @@
+# A code forge. Repositories go by owner and name, which stay literal: a link
+# would mean "the second repository of the list". Pull requests whose `number`
+# happens to equal their `id`; a body that names an issue by number.
+- send: GET /api/v1/user/repos?limit=10
+  receive:
+    - {id: 21, name: site, full_name: mia/site, owner: {id: 2, login: mia}, created_at: "0001-01-01T00:00:00Z"}
+    - {id: 22, name: engine, full_name: core/engine, owner: {id: 5, login: core}, created_at: "0001-01-01T00:00:00Z"}
+- send: "GET /api/v1/repos/core/engine/issues"
+  receive: [{id: 80, number: 2, title: Slow start}, {id: 85, number: 4, title: Leak}]
+- send: "POST /api/v1/repos/core/engine/pulls"
+  json: {title: Fix leak, head: fix, base: trunk, due_on: "0001-01-01T00:00:00Z"}
+  status: 201
+  receive: {id: 6, number: 6, title: Fix leak, state: open}
+- send: "GET /api/v1/repos/core/engine/pulls/${2#/number}/files"
+  receive: [{filename: a.c, changes: 4}]
+- send: "POST /api/v1/repos/core/engine/issues/${1#/0/number}/dependencies"
+  json: {owner: "core", repo: "engine", index: "${1#/1/number}"}
+  status: 201
+  receive: {id: 80, number: 2}
+- send: "POST /api/v1/repos/core/engine/issues/${1#/0/number}/move"
+  json: {column: site, index: 4}
+  receive: {}
+# A repository that is listed only later.
+- send: GET /api/v1/repos/zoe/docs/labels
+  receive: [{id: 31, name: docs}]
+- send: GET /api/v1/user/repos?page=2
+  receive: [{id: 23, name: docs, owner: {id: 9, login: zoe}}]
+- send: "POST /api/v1/repos/zoe/docs/issues"
+  json: {title: docs, labels: ["${6#/0/id}"]}
+  status: 201
+  receive: {id: 90, number: 1}

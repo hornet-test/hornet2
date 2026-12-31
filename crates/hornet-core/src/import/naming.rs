@@ -40,7 +40,8 @@ pub(crate) fn singularize_last(words: &mut [String]) {
         || s.ends_with("ches")
         || s.ends_with("xes")
         || s.ends_with("zes")
-        || (s.ends_with("ses") && !s.ends_with("sses"))
+        || s.ends_with("aliases")
+        || (s.ends_with("uses") && !s.ends_with("ouses") && !s.ends_with("auses"))
     {
         s[..s.len() - 2].to_string()
     } else if s.ends_with('s')

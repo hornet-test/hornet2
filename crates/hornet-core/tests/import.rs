@@ -458,4 +458,20 @@ mod import_cases {
         let r = import_har(&har, &ImportOptions::default()).unwrap();
         assert_eq!(r.inputs, ["tenant", "fmt"]);
     }
+
+    #[test]
+    fn query_requests_need_openapi_3_2() {
+        let import = |method: &str| {
+            let har = format!(
+                r#"{{"log":{{"entries":[{{"request":{{"method":"{method}","url":"https://petstore.test/pets"}},
+                "response":{{"status":200}}}}]}}}}"#
+            );
+            let r = import_har(&parse_har(&har).unwrap(), &ImportOptions::default()).unwrap();
+            r.openapi[0].document.clone()
+        };
+        let doc = import("QUERY");
+        assert_eq!(doc["openapi"], "3.2.0");
+        assert_eq!(doc["paths"]["/pets"]["query"]["operationId"], "queryPets");
+        assert_eq!(import("GET")["openapi"], "3.1.0");
+    }
 }
