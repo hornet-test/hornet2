@@ -1,0 +1,4 @@
+alias:
+  $ref: "#/login"
+login:
+  $ref: basic.yaml

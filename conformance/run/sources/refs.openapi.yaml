@@ -1,0 +1,27 @@
+openapi: 3.1.0
+info:
+  title: Referenced objects
+  version: 1.0.0
+servers:
+  - url: https://refs.example.com
+paths:
+  /report:
+    get:
+      operationId: getReport
+      responses:
+        "200":
+          description: ok
+  /status:
+    $ref: shared/paths.yaml#/status
+components:
+  securitySchemes:
+    direct:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    alias:
+      $ref: "#/components/securitySchemes/direct"
+    fileBearer:
+      $ref: shared/bearer.yaml
+    chained:
+      $ref: shared/schemes.yaml#/alias

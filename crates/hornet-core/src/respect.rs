@@ -108,6 +108,14 @@ pub fn security_parameters(
 /// The Security Scheme Object an `x-security` entry uses.
 fn scheme(entry: &Value, sources: &Sources, source: Option<&str>) -> Result<Value, String> {
     if let Some(s) = entry.get("scheme") {
+        // Respect rejects this too: it checks the scheme before following it.
+        if s.get("$ref").is_some() {
+            return Err(
+                "x-security: `scheme` cannot be a `$ref`; name the scheme with \
+                 `schemeName: $sourceDescriptions.<source>.<scheme>`"
+                    .into(),
+            );
+        }
         return Ok(s.clone());
     }
     let name = entry
@@ -121,10 +129,18 @@ fn scheme(entry: &Value, sources: &Sources, source: Option<&str>) -> Result<Valu
         }
         None => (source, name),
     };
-    doc.and_then(|d| sources.get(d))
-        .and_then(|d| d.pointer(&format!("/components/securitySchemes/{key}")))
-        .cloned()
-        .ok_or_else(|| format!("x-security: security scheme `{name}` not found"))
+    let scheme = doc
+        .and_then(|d| sources.get(d))
+        .and_then(|d| d.get("components")?.get("securitySchemes")?.get(key))
+        .ok_or_else(|| format!("x-security: security scheme `{name}` not found"))?;
+    match scheme.get("$ref") {
+        // `Sources` replaced every reference it could follow.
+        Some(r) => Err(format!(
+            "x-security: security scheme `{name}` refers to {r}, which could not be loaded \
+             (only references within the document and between local files are followed)"
+        )),
+        None => Ok(scheme.clone()),
+    }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -188,6 +204,24 @@ mod tests {
         assert!(check(bearer).contains("missing value `token`"));
         let empty = serde_json::json!({"scheme": {"type": "http", "scheme": "bearer"}, "values": {"token": ""}});
         assert!(check(empty).contains("missing value `token`"));
+
+        let inline_ref = serde_json::json!({"scheme": {"$ref": "s.yaml#/a"}});
+        assert!(check(inline_ref).contains("cannot be a `$ref`"));
+
+        let mut sources = Sources::new();
+        sources.insert(
+            "api",
+            serde_json::json!({"components": {"securitySchemes": {"a": {"$ref": "s.yaml#/a"}}}}),
+        );
+        let step: Step = serde_json::from_value(serde_json::json!({
+            "stepId": "s", "x-security": [{"schemeName": "$sourceDescriptions.api.a"}]
+        }))
+        .unwrap();
+        let err = security_parameters(&workflow, &step, &sources, None, &rt).unwrap_err();
+        assert!(
+            err.contains("\"s.yaml#/a\", which could not be loaded"),
+            "{err}"
+        );
 
         let step: Step = serde_json::from_value(
             serde_json::json!({"stepId": "s", "x-security": {"scheme": {}}}),
