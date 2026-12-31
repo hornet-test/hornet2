@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use hornet_core::load::Latency;
-use hornet_core::{LoadOptions, LoadReport, Threshold, run_load};
+use hornet_core::profile::parse_duration;
+use hornet_core::{LoadOptions, LoadReport, Profile, Stage, Target, Threshold, run_load};
 
 #[derive(Args)]
 pub struct LoadArgs {
@@ -21,16 +22,22 @@ pub struct LoadArgs {
     /// Send every request to this base URL instead of the OpenAPI servers.
     #[arg(long)]
     base_url: Option<String>,
-    /// Virtual users running the workflow at the same time.
+    /// Virtual users running the workflow at the same time; with a rate, the
+    /// most that may run at once.
     #[arg(long, default_value_t = 10)]
     vus: usize,
-    /// How long to start iterations, in seconds.
-    #[arg(long, value_name = "SECONDS", default_value_t = 10)]
-    duration: u64,
+    /// How long to start iterations, such as `30s` or `5m`.
+    #[arg(long, value_parser = parse_duration, default_value = "10s")]
+    duration: Duration,
     /// Workflow iterations to start per second, instead of as many as the
     /// VUs can run.
     #[arg(long)]
     rate: Option<f64>,
+    /// Change the load linearly over a time to a number of VUs (`30s:50`) or
+    /// to a rate (`30s:200/s`); repeat for more stages. The first stage
+    /// starts from no load.
+    #[arg(long = "stage", value_name = "TIME:TARGET", conflicts_with_all = ["duration", "rate"])]
+    stages: Vec<Stage>,
     /// Limit to meet, such as `p95<500ms`, `errors<1%`, `rps>100` or, for one
     /// step, `login:p95<200ms` (repeatable). Metrics: p50, p95, p99, mean,
     /// max, errors, dropped, rps.
@@ -79,10 +86,15 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         return Err(format!("no workflow with workflowId `{}`", args.workflow));
     }
     let inputs = crate::coerce_inputs(&doc, &args.workflow, &args.inputs);
+    let profile = if args.stages.is_empty() {
+        let target = args.rate.map_or(Target::Vus(args.vus), Target::Rate);
+        Profile::constant(target, args.duration)?
+    } else {
+        Profile::stages(&args.stages)?
+    };
     let opts = LoadOptions {
-        vus: args.vus,
-        duration: Duration::from_secs(args.duration),
-        rate: args.rate,
+        vus: profile.max_vus().unwrap_or(args.vus),
+        profile,
         thresholds: args.thresholds,
         base_url: args.base_url,
         no_proxy: false,
