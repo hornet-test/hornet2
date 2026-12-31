@@ -25,7 +25,7 @@ use crate::model::{
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
 };
 use crate::openapi::Sources;
-use crate::runtime::{MessageData, Runtime, WorkflowValues, to_text};
+use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -624,11 +624,7 @@ async fn run_step(
         .text()
         .await
         .map_err(|e| format!("reading response: {}", e.without_url()))?;
-    response.body = match serde_json::from_str(&text) {
-        Ok(v) => Some(v),
-        Err(_) if text.is_empty() => None,
-        Err(_) => Some(Value::String(text)),
-    };
+    response.received = ReceivedBody::new(text);
     sr.status_code = Some(status);
     rt.status_code = Some(status);
     rt.response = Some(response);
