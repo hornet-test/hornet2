@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use hornet_core::load::Latency;
-use hornet_core::{LoadOptions, LoadReport, run_load};
+use hornet_core::{LoadOptions, LoadReport, Threshold, run_load};
 
 #[derive(Args)]
 pub struct LoadArgs {
@@ -31,6 +31,11 @@ pub struct LoadArgs {
     /// VUs can run.
     #[arg(long)]
     rate: Option<f64>,
+    /// Limit to meet, such as `p95<500ms`, `errors<1%`, `rps>100` or, for one
+    /// step, `login:p95<200ms` (repeatable). Metrics: p50, p95, p99, mean,
+    /// max, errors, dropped, rps.
+    #[arg(long = "threshold", value_name = "LIMIT")]
+    thresholds: Vec<Threshold>,
     /// Output format.
     #[arg(long, value_enum, default_value_t = LoadFormat::Text)]
     format: LoadFormat,
@@ -61,7 +66,7 @@ pub fn run(args: LoadArgs) -> ExitCode {
             Err(e) => eprintln!("failed to encode report: {e}"),
         },
     }
-    if report.failed_iterations == 0 && report.iterations > 0 {
+    if report.passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -78,6 +83,7 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         vus: args.vus,
         duration: Duration::from_secs(args.duration),
         rate: args.rate,
+        thresholds: args.thresholds,
         base_url: args.base_url,
         no_proxy: false,
     };
@@ -102,6 +108,13 @@ fn print_report(r: &LoadReport) {
     println!("  all steps: {}", times(&r.latency));
     for (id, s) in &r.steps {
         println!("  {id}: {}, {} failed", times(&s.latency), s.failed);
+    }
+    for t in &r.thresholds {
+        let mark = if t.passed { "✓" } else { "✗" };
+        match t.actual {
+            Some(a) => println!("  {mark} {} (was {a:.2}{})", t.threshold, t.unit),
+            None => println!("  {mark} {} (no requests)", t.threshold),
+        }
     }
     for (message, n) in &r.errors {
         println!("  {n} x {message}");

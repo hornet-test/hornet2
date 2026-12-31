@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::model::ArazzoDocument;
 use crate::openapi::Sources;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
+use crate::threshold::{Threshold, ThresholdResult};
 
 #[derive(Debug, Clone)]
 pub struct LoadOptions {
@@ -26,6 +27,9 @@ pub struct LoadOptions {
     /// Iterations to start per second. Without it every VU starts its next
     /// iteration as soon as the previous one ends.
     pub rate: Option<f64>,
+    /// Limits the run has to meet. Unless one of them limits the errors of the
+    /// whole run, no iteration may fail.
+    pub thresholds: Vec<Threshold>,
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
@@ -57,6 +61,9 @@ pub struct StepStats {
 #[serde(rename_all = "camelCase")]
 pub struct LoadReport {
     pub workflow_id: String,
+    /// Whether every threshold was met.
+    pub passed: bool,
+    pub thresholds: Vec<ThresholdResult>,
     pub seconds: f64,
     pub iterations: u64,
     pub failed_iterations: u64,
@@ -220,6 +227,10 @@ pub async fn run_load(
     if opts.rate.is_some_and(|r| !r.is_finite() || r <= 0.0) {
         return Err("the rate must be greater than zero".into());
     }
+    let mut thresholds = opts.thresholds.clone();
+    for t in &mut thresholds {
+        t.bind(&doc, &[workflow_id])?;
+    }
     let doc = Arc::new(doc);
     let sources = Arc::new(sources);
     let shards: Arc<Vec<Mutex<Stats>>> =
@@ -275,8 +286,10 @@ pub async fn run_load(
     let planned = opts
         .rate
         .map_or(0, |r| (r * opts.duration.as_secs_f64()).ceil() as u64);
-    Ok(LoadReport {
+    let mut report = LoadReport {
         workflow_id: workflow_id.to_string(),
+        passed: false,
+        thresholds: Vec::new(),
         seconds,
         iterations: total.iterations,
         failed_iterations: total.failed,
@@ -296,5 +309,11 @@ pub async fn run_load(
             })
             .collect(),
         errors: total.errors,
-    })
+    };
+    report.thresholds = thresholds.iter().map(|t| t.check(&report)).collect();
+    let errors_allowed = thresholds.iter().any(Threshold::limits_errors);
+    report.passed = report.iterations > 0
+        && (errors_allowed || report.failed_iterations == 0)
+        && report.thresholds.iter().all(|t| t.passed);
+    Ok(report)
 }
