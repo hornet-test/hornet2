@@ -4,6 +4,7 @@
 pub mod criteria;
 pub(crate) mod encoding;
 pub mod expr;
+pub mod har;
 pub(crate) mod html;
 pub mod import;
 pub mod loader;

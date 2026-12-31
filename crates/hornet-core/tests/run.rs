@@ -95,6 +95,7 @@ async fn run_case(file: &Path) -> Result<(), String> {
         base_url: Some(server.uri()),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         no_proxy: true,
+        exchanges: None,
     };
     let mut inputs = case.inputs.unwrap_or(Value::Object(Default::default()));
     if let Some(map) = inputs.as_object_mut() {

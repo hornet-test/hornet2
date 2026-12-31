@@ -391,3 +391,105 @@ async fn string_typed_inputs_keep_cli_text_verbatim() {
     assert_eq!(json[0]["outputs"]["seen"], serde_json::json!(12345678));
     server.verify().await;
 }
+
+#[tokio::test]
+async fn writes_a_har_that_hides_credentials_and_imports_again() {
+    let server = MockServer::start().await;
+    let on = |verb: &str, at: &str, response: ResponseTemplate| {
+        Mock::given(method(verb))
+            .and(path(at))
+            .respond_with(response)
+    };
+    let token = serde_json::json!({"access_token": "tok-5f1e7a9c22"});
+    let login = ResponseTemplate::new(200)
+        .insert_header("set-cookie", "sid=cookie-88ab1; Path=/")
+        .set_body_json(token);
+    on("POST", "/login", login).mount(&server).await;
+    on("GET", "/me", ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let moved = ResponseTemplate::new(302).insert_header("location", "/profile");
+    on("GET", "/me", moved).mount(&server).await;
+    let profile = ResponseTemplate::new(200).set_body_json(serde_json::json!({"name": "Al"}));
+    on("GET", "/profile", profile).mount(&server).await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-har");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("api.yaml"),
+        "openapi: 3.1.0\ninfo: {title: t, version: '1'}\npaths:\n  /login: {post: {operationId: login}}\n  /me: {get: {operationId: me}}\n",
+    )
+    .unwrap();
+    let src = r#"arazzo: 1.1.0
+info: { title: t, version: 1.0.0 }
+sourceDescriptions: [{ name: api, url: api.yaml }]
+workflows:
+  - workflowId: w
+    x-cookie-jar: true
+    steps:
+      - stepId: login
+        operationId: login
+        requestBody: { payload: { user: al, password: $inputs.password } }
+        outputs: { token: $response.body#/access_token }
+      - stepId: me
+        operationId: me
+        parameters: [{ name: Authorization, in: header, value: "Bearer {$steps.login.outputs.token}" }]
+        onFailure: [{ name: again, type: retry }]
+"#;
+    let file = dir.join("w.arazzo.yaml");
+    std::fs::write(&file, src).unwrap();
+    let (har, uri) = (dir.join("run.har"), server.uri());
+    let har = har.to_str().unwrap();
+    let args = ["run", file.to_str().unwrap(), "--base-url", &uri];
+    let (ok, out, err) = hornet(&[&args[..], &["-i", "password=pass-0091", "--har", har]].concat());
+    assert!(ok, "{out}{err}");
+    let text = std::fs::read_to_string(har).unwrap();
+    for secret in ["tok-5f1e7a9c22", "cookie-88ab1", "pass-0091"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries = json["log"]["entries"].as_array().unwrap();
+    let statuses: Vec<_> = entries.iter().map(|e| &e["response"]["status"]).collect();
+    assert_eq!(statuses, [200, 503, 200]);
+    let comment = entries[2]["comment"].as_str().unwrap();
+    assert!(
+        comment.starts_with("w: me (response after redirects, from"),
+        "{comment}"
+    );
+    assert!(comment.contains("/profile"), "{comment}");
+
+    let again = dir.join("again.arazzo.yaml");
+    let again = again.to_str().unwrap();
+    let (ok, _, err) = hornet(&["import", "har", har, "-o", again, "--force"]);
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("get-me <- $steps.post-login.outputs.access_token"),
+        "{err}"
+    );
+
+    let (code, _, err) =
+        hornet_exit(&[&args[..], &["-i", "password=x", "--har", "/no/dir/x"]].concat());
+    assert_eq!(code, Some(2), "{err}");
+    let (ok, _, _) = hornet(&[
+        "run",
+        args[1],
+        "--base-url",
+        "http://127.0.0.1:1",
+        "-i",
+        "password=x",
+        "--har",
+        har,
+    ]);
+    assert!(!ok);
+    let failed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(har).unwrap()).unwrap();
+    let entry = &failed["log"]["entries"][0];
+    assert_eq!(entry["response"]["status"], 0);
+    assert!(
+        entry["comment"]
+            .as_str()
+            .unwrap()
+            .contains("request failed"),
+        "{entry}"
+    );
+}

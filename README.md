@@ -42,6 +42,7 @@ hornet validate --format json --strict *.arazzo.yaml
 hornet run my-workflows.arazzo.yaml -i username=alice -i 'tags=["a"]'
 hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --format json
 hornet run my-workflows.arazzo.yaml --format junit > report.xml
+hornet run my-workflows.arazzo.yaml --har run.har
 hornet import har capture.har -o petstore.arazzo.yaml
 hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi.yaml --origin https://api.example.com
 ```
@@ -65,7 +66,8 @@ hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi
 - outputs の Selector は jsonpath と、属性を取り出す xpath（`//input[@name='csrf']/@value` の形。HTML にも使えます）に対応。xpath が何にも一致しなければステップは失敗します
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
-- `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力は M2 で加えます
+- `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）
+- `--har FILE` で、送ったリクエストと応答を順に HAR 1.2 で書き出します（リトライ、ネストしたワークフロー、送信に失敗したリクエストを含む）。`Authorization`・Cookie・`x-security` の値と、秘密らしい名前のヘッダー・クエリ・ボディ項目の値は `masked-0001` のような値に置き換え、同じ値がほかの場所に現れたときも置き換えます。同じ値は同じ置き換えになるので、どの応答のトークンをどのリクエストが送ったかは追えます。秘密らしい名前のない個人データはそのまま残ります。リダイレクトは最終応答だけを記録し、`comment` に行き先を書きます
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
 
 `hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書を作ります（M2 の途中段階）。

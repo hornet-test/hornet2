@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
 use hornet_core::{
     ArazzoDocument, Diagnostic, RunOptions, Sources, WorkflowReport, has_errors, load_file,
@@ -59,6 +60,10 @@ enum Command {
         /// Also write the JUnit XML report to this file.
         #[arg(long, value_name = "FILE")]
         junit: Option<PathBuf>,
+        /// Also write every request and response to this HAR file, with
+        /// credentials masked.
+        #[arg(long, value_name = "FILE")]
+        har: Option<PathBuf>,
     },
 }
 
@@ -145,6 +150,7 @@ fn main() -> ExitCode {
             base_url,
             format,
             junit,
+            har,
         } => {
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
@@ -153,7 +159,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit))
+            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit, har))
         }
     }
 }
@@ -165,6 +171,7 @@ async fn run(
     base_url: Option<String>,
     format: RunFormat,
     junit_file: Option<PathBuf>,
+    har_file: Option<PathBuf>,
 ) -> ExitCode {
     let doc = match load_file(file) {
         Ok(d) => d,
@@ -184,6 +191,7 @@ async fn run(
         base_url,
         client: reqwest::Client::new(),
         no_proxy: false,
+        exchanges: har_file.is_some().then(Default::default),
     };
     let base_dir = file.parent().unwrap_or(std::path::Path::new("."));
     let (mut sources, errors) = Sources::load_files(&doc, base_dir);
@@ -229,6 +237,13 @@ async fn run(
             path.display()
         );
         return ExitCode::from(2);
+    }
+    if let (Some(path), Some(all)) = (har_file, &opts.exchanges) {
+        let har = to_har(&all.lock().unwrap_or_else(|p| p.into_inner()));
+        if let Err(e) = std::fs::write(&path, format!("{har:#}\n")) {
+            eprintln!("{}: error: failed to write HAR: {e}", path.display());
+            return ExitCode::from(2);
+        }
     }
     if reports.iter().all(|r| r.passed) {
         ExitCode::SUCCESS
