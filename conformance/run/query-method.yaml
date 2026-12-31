@@ -1,0 +1,28 @@
+# A QUERY operation, a fixed field of the Path Item Object since OpenAPI 3.2.0,
+# sends its request body (Arazzo 1.1.0, Step Object operationId).
+arazzo:
+  arazzo: 1.1.0
+  info: { title: pets, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: search
+      steps:
+        - stepId: search
+          operationId: searchPets
+          requestBody:
+            contentType: application/json
+            payload: { tag: new }
+          successCriteria:
+            - condition: $statusCode == 200
+workflowId: search
+exchanges:
+  - request:
+      method: QUERY
+      path: /pets
+      headers: { content-type: application/json }
+      body: { tag: new }
+    response: { status: 200, body: [{ id: 7 }] }
+expect:
+  passed: true
+  steps: { search: true }

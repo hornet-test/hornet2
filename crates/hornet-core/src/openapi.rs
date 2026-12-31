@@ -15,8 +15,10 @@ use serde_json::Value;
 use crate::model::{ArazzoDocument, SourceType, StepTarget};
 use crate::pointer::JsonPointer;
 
-const METHODS: [&str; 8] = [
-    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+/// The fixed fields of a Path Item Object that hold operations (`query` since
+/// OpenAPI 3.2.0).
+const METHODS: [&str; 9] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace", "query",
 ];
 
 /// An operation that a step target resolved to.

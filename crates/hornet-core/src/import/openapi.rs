@@ -12,8 +12,10 @@ use crate::encoding::percent_decode;
 use super::capture::split_path;
 use super::naming::words;
 
-const METHODS: [&str; 8] = [
-    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+/// The fixed fields of a Path Item Object that hold operations (`query` since
+/// OpenAPI 3.2.0).
+const METHODS: [&str; 9] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace", "query",
 ];
 
 #[derive(Debug, Clone)]
@@ -470,6 +472,9 @@ impl GenDoc {
     }
 
     pub(crate) fn document(self) -> Value {
+        // QUERY is an operation of its own only since OpenAPI 3.2.0.
+        let query = self.paths.values().any(|m| m.contains_key("query"));
+        let version = if query { "3.2.0" } else { "3.1.0" };
         let mut paths = Map::new();
         for (template, methods) in self.paths {
             let mut item = Map::new();
@@ -479,7 +484,7 @@ impl GenDoc {
             paths.insert(template, Value::Object(item));
         }
         json!({
-            "openapi": "3.1.0",
+            "openapi": version,
             "info": {"title": "Imported from HAR", "version": "1.0.0"},
             "servers": [{"url": self.origin}],
             "paths": Value::Object(paths)
