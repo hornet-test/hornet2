@@ -13,7 +13,7 @@
 | | 内容 | 予定 |
 | --- | --- | --- |
 | 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit で結果を出す | v0.2 |
-| キャプチャから生成 | `hornet import har` で HAR から、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | M2（進行中） |
+| キャプチャから生成 | `hornet import har` で HAR から、`hornet record` で記録プロキシから、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | M2（進行中） |
 | 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3 |
 | トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
 
@@ -45,6 +45,7 @@ hornet run my-workflows.arazzo.yaml --format junit > report.xml
 hornet run my-workflows.arazzo.yaml --har run.har
 hornet import har capture.har -o petstore.arazzo.yaml
 hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi.yaml --origin https://api.example.com
+hornet record --target https://api.example.com -o petstore.arazzo.yaml
 ```
 
 `hornet validate` は Arazzo 1.0.x / 1.1.x の文書を検査します。
@@ -69,6 +70,18 @@ hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）
 - `--har FILE` で、送ったリクエストと応答を順に HAR 1.2 で書き出します（リトライ、ネストしたワークフロー、送信に失敗したリクエストを含む）。`Authorization`・Cookie・`x-security` の値と、秘密らしい名前のヘッダー・クエリ・ボディ項目の値は `masked-0001` のような値に置き換え、同じ値がほかの場所に現れたときも置き換えます。同じ値は同じ置き換えになるので、どの応答のトークンをどのリクエストが送ったかは追えます。秘密らしい名前のない個人データはそのまま残ります。リダイレクトは最終応答だけを記録し、`comment` に行き先を書きます
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
+
+`hornet record` は手元に立つ記録用のリバースプロキシです。ブラウザ・アプリ・既存のテストの接続先をプロキシに向けると、通った通信からワークフローを作ります。
+
+```bash
+hornet record --target https://api.example.com -o flow.arazzo.yaml [--har flow.har] [--listen 127.0.0.1:4010] [--openapi FILE] [--workflow-id ID] [--force]
+```
+
+- Ctrl-C か SIGTERM で記録を止め、`-o` には `hornet import har` と同じ Arazzo と OpenAPI を、`--har` には秘密の値を伏せた HAR を書きます。どちらか一方は必須です。取り込みに失敗したときは、`--har` がなくても伏せた HAR を `flow.arazzo.recorded.har` に残します
+- `--target` は origin だけです。パスはそのまま渡します
+- 転送のとき書き換えるのは、`Host` と、プロキシを指す `Origin`・`Referer`、対象を指す `Location` と `Access-Control-Allow-Origin`、Cookie の `Domain`・`Secure`・`SameSite=None` だけです。本文は書き換えないので、応答の中の絶対 URL をたどった先は記録されません。圧縮と条件付きの取得は、本文を読めるように外して転送します
+- 記録中の通信はメモリに持ちます。10 MB を超える本文は転送しますが記録しません。WebSocket は 501 を返します
+- 複数の利用者やタブの通信は 1 本の流れとして並びます。1 つの操作ごとに記録してください
 
 `hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書を作ります（M2 の途中段階）。
 
