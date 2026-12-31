@@ -91,9 +91,14 @@ impl Sources {
         Self::default()
     }
 
-    /// Adds an already parsed OpenAPI document.
-    pub fn insert(&mut self, name: impl Into<String>, doc: Value) {
-        let name = name.into();
+    /// Adds an already parsed OpenAPI document. References from it to other
+    /// files are not followed; [`load_files`](Self::load_files) does that.
+    pub fn insert(&mut self, name: impl Into<String>, mut doc: Value) {
+        crate::refs::inline(&mut doc, None);
+        self.add(name.into(), doc);
+    }
+
+    fn add(&mut self, name: String, doc: Value) {
         self.operation_ids.insert(name.clone(), operation_ids(&doc));
         self.docs.insert(name, doc);
     }
@@ -118,7 +123,10 @@ impl Sources {
                 .map_err(|e| e.to_string())
                 .and_then(|s| serde_yaml_ng::from_str::<Value>(&s).map_err(|e| e.to_string()));
             match loaded {
-                Ok(v) => sources.insert(sd.name.clone(), v),
+                Ok(mut v) => {
+                    crate::refs::inline(&mut v, Some(&path));
+                    sources.add(sd.name.clone(), v);
+                }
                 Err(message) => errors.push(SourceError {
                     name: sd.name.clone(),
                     url: sd.url.clone(),

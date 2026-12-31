@@ -11,6 +11,7 @@ pub mod loader;
 pub mod model;
 pub mod openapi;
 pub mod pointer;
+mod refs;
 pub mod respect;
 pub mod run;
 pub mod runtime;

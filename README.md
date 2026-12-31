@@ -12,7 +12,7 @@
 
 | | 内容 | 予定 |
 | --- | --- | --- |
-| 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit・HAR で結果を出す | M1（v0.2） |
+| 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit で結果を出す | v0.2 |
 | キャプチャから生成 | `hornet import har` で HAR から、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | M2（進行中） |
 | 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3（試作あり） |
 | トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
@@ -20,10 +20,23 @@
 機能テストだけなら [Redocly Respect](https://redocly.com/docs/cli/commands/respect) で十分です。
 hornet2 は Respect で動く Arazzo をそのまま受け付け、その先の「キャプチャ」「負荷」「観測」を担います。
 
+## インストール
+
+[Releases](https://github.com/hornet-test/hornet2/releases) から、使っている環境の
+`hornet-<target>.tar.gz` を取得して展開します（Linux / macOS、x86_64 / arm64）。
+
+```bash
+target=x86_64-unknown-linux-musl   # aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
+curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.2.0/hornet-$target.tar.gz" | tar xz
+./hornet-$target/hornet --version
+```
+
+ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.2.0 hornet-cli` で入ります。
+変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
+
 ## いま使えるもの
 
 ```bash
-cargo install --path crates/hornet-cli
 hornet validate my-workflows.arazzo.yaml
 hornet validate --format json --strict *.arazzo.yaml
 hornet run my-workflows.arazzo.yaml -i username=alice -i 'tags=["a"]'
@@ -40,18 +53,19 @@ hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi
 - すべての実行時式（`$steps.login.outputs.token`、`{$inputs.id}` の埋め込みなど）と、それが指すステップ・出力・入力の存在
 - フィールド名の打ち間違い（`x-` で始まらない未知のフィールド）
 
-`hornet run` はワークフローの HTTP ステップを順に実行します（M1 の途中段階）。
+`hornet run` はワークフローの HTTP ステップを順に実行します。
 
 - OpenAPI の operationId / operationPath を解決し、パラメーター・リクエストボディを実行時式で組み立てて送信
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
 - successCriteria がないステップは、ステータスコードが OpenAPI の responses に宣言されていれば成功（Respect と同じ。宣言がなければ 2xx）
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
+- OpenAPI の認証スキームと Path Item に書いた `$ref` は、同じ文書とローカルの別ファイルをたどります。URL の先にある別文書はたどりません
 - ワークフローに `x-cookie-jar: true`（hornet の拡張）があると、応答の Cookie をリダイレクト先と後のステップへ引き継ぎます。呼び出したワークフローとも共有します。GET・HEAD 以外のリクエストには、ブラウザと同じく `Origin` と `Sec-Fetch-Site: same-origin` も付けます（Django や Rails の CSRF 対策が確認するため。ステップで指定したヘッダーが優先）。付けなければ Cookie は引き継ぎません（Respect と同じ）
 - ヘッダーのパラメーターに `x-from-cookie: XSRF-TOKEN`（hornet の拡張）を付けると、送信時点の Cookie の値を URL デコードしてヘッダーに入れます（`value` は使いません）。`x-cookie-jar: true` が必要で、Cookie がなければステップは失敗します
 - outputs の Selector は jsonpath と、属性を取り出す xpath（`//input[@name='csrf']/@value` の形。HTML にも使えます）に対応。xpath が何にも一致しなければステップは失敗します
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
-- `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力はこれから
+- `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力は M2 で加えます
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
 
 `hornet load` は負荷試験の試作です（M3 で作り込むまで、オプションと出力は変わります）。自分が管理するサーバーにだけ使ってください。
@@ -100,12 +114,11 @@ Redocly Respect での実行（2.99.0 で確認）:
 ## GitHub Actions で使う
 
 リポジトリのルートが composite action になっているので、別のリポジトリから
-`uses: hornet-test/hornet2@main` で `hornet run` を実行できます。
-リリースはまだないため、バージョンタグではなく `@main` を指定します。
+`uses: hornet-test/hornet2@v0.2.0` で `hornet run` を実行できます。
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: hornet-test/hornet2@main
+- uses: hornet-test/hornet2@v0.2.0
   with:
     file: workflows/petstore.arazzo.yaml
     workflows: |
