@@ -72,7 +72,7 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         har: Option<PathBuf>,
     },
-    /// Experimental: run one workflow repeatedly to put load on an API.
+    /// Run a workflow repeatedly to put load on an API.
     Load(load::LoadArgs),
 }
 

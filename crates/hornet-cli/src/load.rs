@@ -1,4 +1,4 @@
-//! `hornet load`: prototype of load testing with the workflows `run` uses.
+//! `hornet load`: load testing with the workflows `hornet run` uses.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -93,15 +93,15 @@ fn print_report(r: &LoadReport) {
         "  {} requests, {:.0} per second",
         r.requests, r.requests_per_second
     );
-    let line = |name: &str, l: &Latency| {
-        println!(
-            "  {name}: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+    let times = |l: &Latency| {
+        format!(
+            "p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
             l.p50, l.p95, l.p99, l.max
-        );
+        )
     };
-    line("all steps", &r.latency);
-    for (id, l) in &r.steps {
-        line(id, l);
+    println!("  all steps: {}", times(&r.latency));
+    for (id, s) in &r.steps {
+        println!("  {id}: {}, {} failed", times(&s.latency), s.failed);
     }
     for (message, n) in &r.errors {
         println!("  {n} x {message}");

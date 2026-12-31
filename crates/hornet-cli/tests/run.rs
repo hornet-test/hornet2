@@ -411,9 +411,9 @@ async fn load_reports_requests_and_failures() {
 
     let (code, out, _) = load(&["-w", "get-pet", "-i", "id=2", "--vus", "1", "--rate", "5"]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("  get: p50 "), "{out}");
+    assert!(out.contains("  get-pet/get: p50 "), "{out}");
     assert!(
-        out.contains("x get: criterion failed: $statusCode == 200"),
+        out.contains("x get-pet/get: criterion failed: $statusCode == 200"),
         "{out}"
     );
 

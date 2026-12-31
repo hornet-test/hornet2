@@ -77,7 +77,7 @@ async fn iterations_share_connections_but_not_cookies() {
     assert!(report.iterations > 3, "{report:?}");
     assert_eq!(report.failed_iterations, 0, "{report:?}");
     assert_eq!(report.requests, report.iterations * 2);
-    assert_eq!(report.steps["items"].count, report.iterations);
+    assert_eq!(report.steps["shop/items"].latency.count, report.iterations);
     assert!(report.latency.p50 <= report.latency.p99 && report.latency.p99 <= report.latency.max);
     let received = server.received_requests().await.unwrap().len() as u64;
     assert_eq!(received, report.requests);
@@ -88,7 +88,9 @@ async fn failed_criteria_are_counted() {
     let server = server(2).await;
     let report = load(&server, 2, None).await;
     assert_eq!(report.failed_iterations, report.iterations);
-    let message = "items: criterion failed: $response.body#/count == 1";
+    assert_eq!(report.steps["shop/items"].failed, report.iterations);
+    assert_eq!(report.steps["shop/login"].failed, 0);
+    let message = "shop/items: criterion failed: $response.body#/count == 1";
     assert_eq!(report.errors[message], report.iterations);
 }
 

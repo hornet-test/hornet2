@@ -1,8 +1,7 @@
 //! Runs one workflow over and over from many virtual users (VUs).
 //!
 //! Every iteration runs like [`run_workflow`](crate::run_workflow), so load tests resolve,
-//! send and check requests exactly as `hornet run` does. This is a prototype
-//! for the M3 `hornet load` milestone: no stages and no thresholds yet.
+//! send and check requests exactly as `hornet run` does.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +43,16 @@ pub struct Latency {
     pub max: f64,
 }
 
+/// One step's results over all iterations.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepStats {
+    /// Step runs that failed, including those a retry made up for.
+    pub failed: u64,
+    #[serde(flatten)]
+    pub latency: Latency,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadReport {
@@ -57,7 +66,8 @@ pub struct LoadReport {
     pub requests: u64,
     pub requests_per_second: f64,
     pub latency: Latency,
-    pub steps: IndexMap<String, Latency>,
+    /// Results of the steps that sent requests, by `workflowId/stepId`.
+    pub steps: IndexMap<String, StepStats>,
     /// Failure messages and how often each occurred.
     pub errors: BTreeMap<String, u64>,
 }
@@ -72,7 +82,7 @@ struct Stats {
     iterations: u64,
     failed: u64,
     all: Histogram<u64>,
-    steps: IndexMap<String, Histogram<u64>>,
+    steps: IndexMap<String, (Histogram<u64>, u64)>,
     errors: BTreeMap<String, u64>,
 }
 
@@ -104,7 +114,7 @@ impl Stats {
 
     fn workflow(&mut self, report: &WorkflowReport) {
         for s in &report.steps {
-            self.step(s);
+            self.step(&report.workflow_id, s);
         }
         if let Some(e) = &report.error {
             self.error(e.clone());
@@ -114,27 +124,24 @@ impl Stats {
         }
     }
 
-    fn step(&mut self, s: &StepReport) {
+    fn step(&mut self, workflow_id: &str, s: &StepReport) {
+        let id = format!("{workflow_id}/{}", s.step_id);
         if let Some(w) = &s.workflow {
             self.workflow(w);
         }
         if s.method.is_some() {
             let us = (s.elapsed.as_micros() as u64).max(1);
             self.all.saturating_record(us);
-            match self.steps.get_mut(&s.step_id) {
-                Some(h) => h.saturating_record(us),
-                None => {
-                    let mut h = histogram();
-                    h.saturating_record(us);
-                    self.steps.insert(s.step_id.clone(), h);
-                }
-            }
+            let new = || (histogram(), 0);
+            let (h, failed) = self.steps.entry(id.clone()).or_insert_with(new);
+            h.saturating_record(us);
+            *failed += u64::from(!s.passed);
         }
         if let Some(e) = &s.error {
-            self.error(format!("{}: {e}", s.step_id));
+            self.error(format!("{id}: {e}"));
         }
         for c in s.criteria.iter().filter(|c| !c.passed) {
-            self.error(format!("{}: criterion failed: {}", s.step_id, c.condition));
+            self.error(format!("{id}: criterion failed: {}", c.condition));
         }
     }
 
@@ -152,8 +159,10 @@ impl Stats {
         self.iterations += other.iterations;
         self.failed += other.failed;
         self.all += other.all;
-        for (id, h) in other.steps {
-            *self.steps.entry(id).or_insert_with(histogram) += h;
+        for (id, (h, failed)) in other.steps {
+            let step = self.steps.entry(id).or_insert_with(|| (histogram(), 0));
+            step.0 += h;
+            step.1 += failed;
         }
         for (message, n) in other.errors {
             self.count_error(message, n);
@@ -278,7 +287,13 @@ pub async fn run_load(
         steps: total
             .steps
             .iter()
-            .map(|(id, h)| (id.clone(), latency(h)))
+            .map(|(id, (h, failed))| {
+                let stats = StepStats {
+                    failed: *failed,
+                    latency: latency(h),
+                };
+                (id.clone(), stats)
+            })
             .collect(),
         errors: total.errors,
     })
