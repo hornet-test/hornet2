@@ -1,0 +1,7 @@
+name: low-info-sent
+har: captures/low-info-sent.har
+expect:
+  steps: 3
+  dependencies:
+    - {consumer: get-pets-pet-id, producer: post-pets, output: id}
+  inputs: []

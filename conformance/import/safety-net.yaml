@@ -1,0 +1,5 @@
+name: secret-safety-net
+har: captures/safety-net.har
+workflowId: LEAKeee
+expect:
+  error: captured secret could not be safely removed from generated documents

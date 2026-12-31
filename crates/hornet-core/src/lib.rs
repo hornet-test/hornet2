@@ -2,7 +2,9 @@
 //! runtime expressions. Execution and reporting build on top of this crate.
 
 pub mod criteria;
+pub(crate) mod encoding;
 pub mod expr;
+pub mod import;
 pub mod loader;
 pub mod model;
 pub mod openapi;

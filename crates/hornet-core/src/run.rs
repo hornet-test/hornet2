@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
+use crate::encoding::{encode_form_component, encode_path_segment};
 use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
@@ -438,7 +439,7 @@ async fn run_step(
     for (location, name, value) in values {
         match location {
             ParameterLocation::Path => {
-                path = path.replace(&format!("{{{name}}}"), &encode_segment(&value));
+                path = path.replace(&format!("{{{name}}}"), &encode_path_segment(&value));
                 request.path.insert(name, value);
             }
             ParameterLocation::Query => {
@@ -482,6 +483,7 @@ async fn run_step(
         }
         let bytes = match &payload {
             Value::String(s) if !content_type.contains("json") => s.clone(),
+            Value::Object(_) if is_form_content_type(content_type) => form_encode(&payload)?,
             other => other.to_string(),
         };
         if request.header("content-type").is_none() {
@@ -680,17 +682,51 @@ fn masked(url: &Url, secrets: &[String]) -> String {
     shown.to_string()
 }
 
-/// Percent-encodes a path parameter value for one path segment.
-fn encode_segment(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
+fn is_form_content_type(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+
+/// Form-encodes an object payload (`application/x-www-form-urlencoded`).
+/// Array values repeat their key; nested objects are sent as JSON text.
+fn form_encode(payload: &Value) -> Result<String, String> {
+    let Some(map) = payload.as_object() else {
+        return Err("form body payload must be an object".into());
+    };
+    let mut pairs = Vec::new();
+    for (key, value) in map {
+        push_form(&mut pairs, key, value);
+    }
+    Ok(pairs.join("&"))
+}
+
+fn push_form(pairs: &mut Vec<String>, key: &str, value: &Value) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                push_form(pairs, key, item);
+            }
+        }
+        scalar => {
+            let text = match scalar {
+                Value::Null => String::new(),
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                Value::Object(_) => scalar.to_string(),
+                Value::Array(_) => unreachable!(),
+            };
+            pairs.push(format!(
+                "{}={}",
+                encode_form_component(key),
+                encode_form_component(&text)
+            ));
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -859,6 +895,33 @@ mod tests {
 
     #[test]
     fn encodes_path_segments() {
-        assert_eq!(encode_segment("a b/ç~"), "a%20b%2F%C3%A7~");
+        assert_eq!(encode_path_segment("a b/ç~"), "a%20b%2F%C3%A7~");
+    }
+
+    #[test]
+    fn form_encodes_object_payloads() {
+        let payload =
+            json!({"name": "a b&c", "n": 2, "flag": true, "tags": ["x", "y"], "none": null});
+        assert_eq!(
+            form_encode(&payload).unwrap(),
+            "name=a+b%26c&n=2&flag=true&tags=x&tags=y&none="
+        );
+        assert!(form_encode(&json!([1])).is_err());
+    }
+
+    #[tokio::test]
+    async fn sends_form_encoded_bodies() {
+        use wiremock::matchers::{body_string, header, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string("name=Rex+II&tags=a&tags=b"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let steps = "      - stepId: a\n        operationId: t\n        requestBody: {contentType: application/x-www-form-urlencoded, payload: {name: Rex II, tags: [a, b]}}\n";
+        let r = run_yaml(steps, Some(server.uri())).await;
+        assert!(r.passed, "{r:?}");
     }
 }

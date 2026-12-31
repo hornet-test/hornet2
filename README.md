@@ -13,7 +13,7 @@
 | | 内容 | 予定 |
 | --- | --- | --- |
 | 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit・HAR で結果を出す | M1（v0.2） |
-| キャプチャから生成 | HAR や記録プロキシの通信から、ステップ間のデータ依存まで推定した Arazzo を作る | M2 |
+| キャプチャから生成 | `hornet import har` で HAR から、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | M2（進行中） |
 | 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3 |
 | トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
 
@@ -29,6 +29,8 @@ hornet validate --format json --strict *.arazzo.yaml
 hornet run my-workflows.arazzo.yaml -i username=alice -i 'tags=["a"]'
 hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --format json
 hornet run my-workflows.arazzo.yaml --format junit > report.xml
+hornet import har capture.har -o petstore.arazzo.yaml
+hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi.yaml --origin https://api.example.com
 ```
 
 `hornet validate` は Arazzo 1.0.x / 1.1.x の文書を検査します。
@@ -47,6 +49,27 @@ hornet run my-workflows.arazzo.yaml --format junit > report.xml
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力はこれから
+- `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
+
+`hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書を作ります（M2 の途中段階）。
+
+```bash
+hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin ORIGIN]... [--workflow-id ID] [--force]
+```
+
+- 出力は `OUT.arazzo.yaml` と、`--openapi` で説明できなかったリクエストの `<stem>.openapi.yaml`（複数 origin のときは origin ごとに 1 つ）。既存ファイルは `--force` がないと上書きしません。HAR と `--openapi` のファイルそのものには `--force` でも書き込みません。既定の生成名が `--openapi` のファイルと重なるときは `<stem>.captured.openapi.yaml` を使い、`-o` が入力ファイルを指すときは終了コード 2 で止まります
+- 元の OpenAPI を渡すと、method + path テンプレート + server のベースパスで一致するリクエストはその operation を使い、生成文書には差分だけが入ります。すべて一致すれば生成文書は書きません。キャプチャした origin が文書の絶対 server と 1 つでも一致するときは、一致する origin のリクエストだけをその文書に照合します。どれも一致しないとき（ステージング環境のキャプチャなど）は照合を許しますが、`--base-url` を指定しない限り文書の server へ送られることを警告します
+- 静的ファイル（HTML を含む）と拡張子によるスキップは GET / HEAD にだけ適用し、拡張子の判定は応答に MIME タイプがないときだけ使います。CORS プリフライト、WebSocket、応答のないエントリも飛ばします。リダイレクトは開始時刻順で直後に続く Location のエントリと、リダイレクトが示すメソッド（303 と POST の 301/302 は GET など）が一致するときだけまとめて最終応答にします。条件付きリクエストのヘッダー（`If-Match` 以外の `If-*`）と `Accept: */*` は落とし、304 の応答は「本文不明の 200」を期待するステップにします。使える開始時刻がないエントリはファイル内の順序を保ったまま末尾に回します
+- 前の応答にあった値が後のリクエストのパス・クエリ・ヘッダー（`Authorization` の `<scheme> <credential>`。`Basic` 以外は scheme の文字列を残す）・Cookie・JSON ボディ・フォームに現れると、`$steps.<step>.outputs.<name>` の参照にします。JSON の文字列フィールドには `{$steps...}` の埋め込み式を使って文字列のまま渡します。名前が一致しなくても、UUID・6 桁以上の数値・トークン・英数字混在の ID・メールアドレスのような識別子らしい値はつなぎます。情報の少ない値は名前と文脈が一致するだけでは足りず、名前の末尾が `id`・`uuid`・`key`・`code`・`slug`・`ref`・`cursor`・`number`・`no` などの識別子を表す場合に限ってつなぎます。そのため数量・フラグ・状態・地域・`page`・`limit` は同じ名前でもリテラルのままです。`id` は囲んでいるオブジェクト／配列のキー、なければ生成側リクエストのパスの最後のパラメーター以外のセグメント（単数形）を文脈として持ちます。この規則により、`GET /pets/1` の `1` が `GET /me` の `id` につながることはなく、普通のパス単語はパラメーター化されません（既知の秘密値と一致・包含するセグメントを除く）。クライアントが先に送った値のエコーはつなぎません
+- Authorization、Cookie、session / passphrase / private key / access key / OTP / JWT を含む秘密らしい名前のヘッダー・クエリ・ボディ項目は `$inputs.<name>` にし、ワークフローの `inputs` に必須として並べます。入力の型はキャプチャした JSON の型（文字列、整数など）を使います。キャプチャした秘密の値は出力ファイルにも要約にも書きません。同じ値は同じ入力を使います。`text/plain` などのテキストボディでも JSON のオブジェクト／配列として解釈できるものは JSON として扱い、コンテンツタイプはキャプチャしたまま残します。それ以外のテキストボディや、構造化テキストを含む JSON の文字列値が秘密らしいキーを含むときは、その値全体を入力にして警告を出します
+- stderr にステップ数、飛ばした理由、推定した依存（`consumer <- expression`）、必要な入力と `hornet run` のコマンド、警告を出します。終了コードは 0 = 成功、2 = 読めない・壊れた HAR、出力から既知の秘密値を安全に除去できない、取り込めるものが残らない、既存ファイルがある、`-o` が入力ファイルを指す場合
+
+既知の限界:
+
+- hornet は Cookie ジャーを持たないため、応答の `Set-Cookie` で設定された Cookie を次のステップへ渡せません。値は入力にし、警告を出します
+- multipart とバイナリのリクエストボディ、および未対応の Content-Type のボディは、理由（未対応の場合は Content-Type 名も含む）を警告して省略します
+- 同じ名前のクエリパラメーターはマップで表せないため、`in: querystring` のパラメーター 1 つにまとめます。このパラメーターに実行時に差し込まれる値はパーセントエンコードされません
+- メールアドレスやユーザー名のような個人データは秘密として扱われず、リテラルのまま残ります
 
 検査項目ごとのテストケースは [conformance/](conformance/) にあります。
 

@@ -1,3 +1,4 @@
+mod import;
 mod junit;
 
 use std::path::PathBuf;
@@ -33,6 +34,11 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Turn captured traffic into an Arazzo workflow.
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
     /// Run workflows against the APIs their source descriptions describe.
     Run {
         /// Arazzo file (YAML or JSON).
@@ -41,9 +47,9 @@ enum Command {
         #[arg(short, long = "workflow")]
         workflows: Vec<String>,
         /// Workflow input as `name=value`; the value is read as JSON when it
-        /// parses, otherwise as a string.
+        /// parses, unless the workflow declares that input as a string.
         #[arg(short, long = "input", value_parser = parse_input)]
-        inputs: Vec<(String, serde_json::Value)>,
+        inputs: Vec<(String, String)>,
         /// Send every request to this base URL instead of the OpenAPI servers.
         #[arg(long)]
         base_url: Option<String>,
@@ -56,10 +62,33 @@ enum Command {
     },
 }
 
-fn parse_input(s: &str) -> Result<(String, serde_json::Value), String> {
+#[derive(Subcommand)]
+enum ImportCommand {
+    /// Turn a HAR capture into an Arazzo workflow and its OpenAPI description.
+    Har {
+        /// HAR file (JSON).
+        file: PathBuf,
+        /// Arazzo file to write.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// OpenAPI description to reuse for matching requests.
+        #[arg(long)]
+        openapi: Option<PathBuf>,
+        /// Keep only requests to this origin (repeatable).
+        #[arg(long)]
+        origin: Vec<String>,
+        /// Workflow id to use.
+        #[arg(long)]
+        workflow_id: Option<String>,
+        /// Overwrite existing output files.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+fn parse_input(s: &str) -> Result<(String, String), String> {
     let (k, v) = s.split_once('=').ok_or("expected name=value")?;
-    let value = serde_json::from_str(v).unwrap_or_else(|_| v.into());
-    Ok((k.to_string(), value))
+    Ok((k.to_string(), v.to_string()))
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -92,6 +121,23 @@ fn main() -> ExitCode {
             format,
             strict,
         } => run_validate(&files, format, strict),
+        Command::Import { command } => match command {
+            ImportCommand::Har {
+                file,
+                output,
+                openapi,
+                origin,
+                workflow_id,
+                force,
+            } => import::run(
+                &file,
+                &output,
+                openapi.as_deref(),
+                origin,
+                workflow_id,
+                force,
+            ),
+        },
         Command::Run {
             file,
             workflows,
@@ -107,7 +153,6 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let inputs = inputs.into_iter().collect();
             runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit))
         }
     }
@@ -116,7 +161,7 @@ fn main() -> ExitCode {
 async fn run(
     file: &std::path::Path,
     workflows: &[String],
-    inputs: serde_json::Map<String, serde_json::Value>,
+    inputs: Vec<(String, String)>,
     base_url: Option<String>,
     format: RunFormat,
     junit_file: Option<PathBuf>,
@@ -160,7 +205,8 @@ async fn run(
     };
     let mut reports = Vec::new();
     for id in ids {
-        let report = run_workflow(&doc, &sources, id, inputs.clone().into(), &opts).await;
+        let workflow_inputs = coerce_inputs(&doc, id, &inputs);
+        let report = run_workflow(&doc, &sources, id, workflow_inputs.into(), &opts).await;
         if let RunFormat::Text = format {
             print_report(&report, "");
         }
@@ -310,4 +356,34 @@ fn run_validate(files: &[PathBuf], format: Format, strict: bool) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+/// Reads CLI inputs as JSON unless the workflow declares the input as a
+/// string, in which case the text is kept verbatim.
+fn coerce_inputs(
+    doc: &ArazzoDocument,
+    workflow_id: &str,
+    raw: &[(String, String)],
+) -> serde_json::Map<String, serde_json::Value> {
+    let schema = doc.workflow(workflow_id).and_then(|w| w.inputs.as_ref());
+    let mut out = serde_json::Map::new();
+    for (name, text) in raw {
+        let declared = schema
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.get(name))
+            .and_then(|s| s.get("type"));
+        let is_string = match declared {
+            Some(serde_json::Value::String(t)) => t == "string",
+            Some(serde_json::Value::Array(types)) => {
+                types.iter().any(|t| t.as_str() == Some("string"))
+            }
+            _ => false,
+        };
+        let value = if is_string {
+            serde_json::Value::String(text.clone())
+        } else {
+            serde_json::from_str(text).unwrap_or_else(|_| serde_json::Value::String(text.clone()))
+        };
+        out.insert(name.clone(), value);
+    }
+    out
 }

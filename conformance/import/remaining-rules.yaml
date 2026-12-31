@@ -1,0 +1,10 @@
+name: remaining-import-rules
+har: captures/remaining-rules.har
+expect:
+  steps: 8
+  dependencies: []
+  inputs: [token, eId]
+  forbidden: [LEAKeee]
+  warnings_contain:
+    - unsupported
+    - application/yaml

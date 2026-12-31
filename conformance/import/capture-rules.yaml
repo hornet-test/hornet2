@@ -1,0 +1,13 @@
+name: capture-rules
+har: captures/capture-rules.har
+expect:
+  steps: 11
+  dependencies: []
+  inputs: [password]
+  skipped:
+    static: 2
+    redirect: 1
+  warnings_contain:
+    - no matching captured entry
+  forbidden:
+    - form-pass-123456

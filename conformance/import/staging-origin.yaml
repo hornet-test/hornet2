@@ -1,0 +1,9 @@
+name: staging-origin
+har: captures/staging-origin.har
+openapi: sources/servers.openapi.yaml
+expect:
+  steps: 1
+  dependencies: []
+  inputs: []
+  warnings_contain:
+    - base-url

@@ -1,0 +1,8 @@
+name: context-ids
+har: captures/context-ids.har
+expect:
+  steps: 5
+  dependencies:
+    - {consumer: get-pets-pet-id, producer: get-pets, output: id}
+    - {consumer: get-pets-pet-id-2, producer: post-login, output: id}
+  inputs: []

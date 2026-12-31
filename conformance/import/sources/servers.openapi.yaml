@@ -1,0 +1,12 @@
+openapi: 3.1.0
+info: {title: pets, version: "1.0.0"}
+servers:
+  - url: http://api.test/v1
+paths:
+  /pets/{petId}:
+    get:
+      operationId: getPet
+      parameters:
+        - {name: petId, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: ok}

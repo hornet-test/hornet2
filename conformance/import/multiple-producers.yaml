@@ -1,0 +1,11 @@
+name: multiple-producers
+har: captures/multiple-producers.har
+expect:
+  steps: 3
+  dependencies:
+    - {consumer: get-c, producer: get-a, output: id}
+    - {consumer: get-c, producer: post-b, output: token}
+  inputs: []
+  forbidden:
+    - shared-identifier-555
+    - shared-identifier-777
