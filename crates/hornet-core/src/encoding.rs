@@ -43,6 +43,20 @@ pub(crate) fn encode_path_segment(s: &str) -> String {
 }
 
 /// Percent-decodes a URL or form component; `plus` decodes `+` as space.
+/// A cookie value as page scripts read it: `decodeURIComponent`, or the raw
+/// value when that would fail (as in Angular and axios).
+pub(crate) fn decode_cookie(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |i: usize| b.get(i).is_some_and(u8::is_ascii_hexdigit);
+    let malformed = (0..b.len()).any(|i| b[i] == b'%' && !(hex(i + 1) && hex(i + 2)));
+    let decoded = percent_decode(s, false);
+    if malformed || decoded.contains('\u{FFFD}') {
+        s.to_string()
+    } else {
+        decoded
+    }
+}
+
 pub(crate) fn percent_decode(s: &str, plus: bool) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -68,6 +82,14 @@ pub(crate) fn percent_decode(s: &str, plus: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_cookies_like_page_scripts() {
+        assert_eq!(decode_cookie("a%3D%2B1+2"), "a=+1+2");
+        for raw in ["50%", "a%zz%41", "%ff"] {
+            assert_eq!(decode_cookie(raw), raw);
+        }
+    }
 
     #[test]
     fn encodes_form_and_path_components() {

@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
-use crate::encoding::{encode_form_component, encode_path_segment, percent_decode};
+use crate::encoding::{decode_cookie, encode_form_component, encode_path_segment};
 use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
@@ -62,7 +62,7 @@ impl Session {
             .ok()?
             .split("; ")
             .find_map(|c| c.split_once('=').filter(|(n, _)| *n == name))
-            .map(|(_, v)| percent_decode(v, false))
+            .map(|(_, v)| decode_cookie(v))
     }
 }
 
@@ -543,6 +543,18 @@ async fn run_step(
         })?;
         request.headers.insert(header, value);
     }
+    // Frameworks also check where a write comes from (Django the Origin,
+    // Rails and Laravel Sec-Fetch-Site), so send what a page of the site would.
+    if session.is_some() && !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE") {
+        for (name, value) in [
+            ("Origin", url.origin().ascii_serialization()),
+            ("Sec-Fetch-Site", "same-origin".into()),
+        ] {
+            if request.header(name).is_none() {
+                request.headers.insert(name.into(), value);
+            }
+        }
+    }
 
     let mut body = None;
     if let Some(rb) = &step.request_body {
@@ -1010,7 +1022,9 @@ mod tests {
         assert!(run_yaml(steps, Some(server.uri())).await.passed);
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|r| !r.headers.contains_key("cookie")));
+        for name in ["cookie", "origin", "sec-fetch-site"] {
+            assert!(requests.iter().all(|r| !r.headers.contains_key(name)));
+        }
     }
 
     #[test]

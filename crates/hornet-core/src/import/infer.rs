@@ -6,10 +6,11 @@ use serde_json::Value;
 
 use crate::model::{OutputValue, Selector, TypeSpec};
 
-use super::capture::{BodyKind, RawStep, RespBody, split_path};
+use super::capture::{BodyKind, JarNames, RawStep, RespBody, split_path};
 use super::naming::{camel, context_key, sanitize, sanitize_output, singularize_last, words};
 use super::openapi::{GenDoc, Matched};
 use super::secrets::{auth_token, mentions_secret_key, secret_name};
+use crate::encoding::decode_cookie;
 
 const IGNORED_RESP_HEADERS: &str = "set-cookie date server content-length content-type content-encoding connection keep-alive transfer-encoding vary cache-control expires pragma x-powered-by strict-transport-security access-control-allow-origin access-control-allow-credentials access-control-allow-methods access-control-allow-headers access-control-expose-headers access-control-max-age";
 
@@ -97,14 +98,13 @@ pub(crate) struct RequestModel {
     pub content_type: Option<String>,
 }
 
-/// The header Angular and axios fill from the `XSRF-TOKEN` cookie.
-pub(crate) fn is_xsrf_header(name: &str) -> bool {
-    name.eq_ignore_ascii_case("X-XSRF-TOKEN")
-}
-
-/// A cookie value as page scripts usually read it.
-pub(crate) fn cookie_text(value: &str) -> String {
-    crate::encoding::percent_decode(value, false)
+/// The cookie a header is copied from by convention: Angular, axios, Laravel
+/// and Spring Security share one pair of names, Django has its own.
+pub(crate) fn usual_cookie(header: &str) -> Option<&'static str> {
+    [("X-XSRF-TOKEN", "XSRF-TOKEN"), ("X-CSRFToken", "csrftoken")]
+        .into_iter()
+        .find(|(h, _)| header.eq_ignore_ascii_case(h))
+        .map(|(_, cookie)| cookie)
 }
 
 struct Producer {
@@ -743,7 +743,7 @@ pub(crate) struct Builder {
     by_value: HashMap<String, Vec<usize>>,
     sent: HashMap<String, Vec<(String, Option<String>)>>,
     pub(crate) secrets: HashSet<String>,
-    set_cookies: HashSet<(String, String)>,
+    jar: JarNames,
     /// Whether a later step relies on cookies set by earlier responses.
     pub(crate) cookie_jar: bool,
     input_by_value: HashMap<String, String>,
@@ -766,7 +766,7 @@ impl Builder {
             by_value: HashMap::new(),
             sent: HashMap::new(),
             secrets,
-            set_cookies: HashSet::new(),
+            jar: JarNames::default(),
             cookie_jar: false,
             input_by_value: HashMap::new(),
             input_names: HashSet::new(),
@@ -1005,16 +1005,17 @@ impl Builder {
                 output_name: None,
             });
         }
-        self.set_cookies.extend(step.set_cookies.iter().cloned());
+        self.jar.apply(si, &step.set_cookies);
     }
 
-    /// Reads a header from the cookie jar when it repeats a cookie set by an
-    /// earlier response and nothing else provides the value. Without cookies
-    /// in the capture only the usual XSRF header name can tell.
+    /// Reads a header from the cookie jar when it repeats a cookie of the same
+    /// request and nothing else provides the value. Without cookies in the
+    /// capture only the usual header names can tell.
     pub(crate) fn header_from_cookie(
         &mut self,
         model: &mut RequestModel,
         a: &Atom,
+        step: &RawStep,
         no_cookies: bool,
     ) -> bool {
         let Loc::Header(i) = a.loc else { return false };
@@ -1023,13 +1024,13 @@ impl Builder {
             return false;
         }
         let cookie = if no_cookies {
-            is_xsrf_header(&header.name).then(|| "XSRF-TOKEN".to_string())
+            usual_cookie(&header.name).map(str::to_string)
         } else {
-            self.set_cookies
+            step.cookies
                 .iter()
-                .filter(|(_, v)| links_without_name(&a.value) && cookie_text(v) == a.value)
+                .filter(|(_, v)| links_without_name(&a.value) && decode_cookie(v) == a.value)
+                .find(|(name, _)| self.jar.provider(name, &step.host).is_some())
                 .map(|(name, _)| name.clone())
-                .min()
         };
         self.cookie_jar |= cookie.is_some();
         header.from_cookie = cookie;
@@ -1040,7 +1041,8 @@ impl Builder {
     pub(crate) fn without_jar_cookies(&mut self, step: &RawStep) -> RawStep {
         let mut step = step.clone();
         let before = step.cookies.len();
-        step.cookies.retain(|c| !self.set_cookies.contains(c));
+        step.cookies
+            .retain(|(name, _)| self.jar.provider(name, &step.host).is_none());
         self.cookie_jar |= step.cookies.len() < before;
         step
     }

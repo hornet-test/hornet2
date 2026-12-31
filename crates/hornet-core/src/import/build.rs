@@ -271,12 +271,12 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
     b.gen_docs = gen_docs;
     b.gen_by_origin = gen_by_origin;
     for (j, raw) in raw_steps.iter().enumerate() {
-        let raw = &b.without_jar_cookies(raw);
+        let (captured, raw) = (raw, &b.without_jar_cookies(raw));
         let (mut warn, mut deps) = (Vec::new(), Vec::new());
         let matched = matches[j].clone();
         let (mut model, atoms) = build_model(raw, matched.as_ref(), &b.secrets, &mut warn);
         for a in &atoms {
-            if b.header_from_cookie(&mut model, a, no_cookies) {
+            if b.header_from_cookie(&mut model, a, captured, no_cookies) {
                 continue;
             }
             if let Some((expr, dep)) = b.resolve(a, &mut warn) {
