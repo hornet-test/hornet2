@@ -78,11 +78,15 @@ hornet load my-workflows.arazzo.yaml -w checkout --vus 50 --duration 30s
 hornet load my-workflows.arazzo.yaml -w checkout --stage 1m:50 --stage 5m:50 --stage 30s:0
 hornet load my-workflows.arazzo.yaml -w checkout --vus 200 --rate 100 --format json
 hornet load my-workflows.arazzo.yaml -w checkout --rate 100 --threshold 'p95<500ms' --threshold 'errors<1%'
+hornet load my-workflows.arazzo.yaml -w browse=9 -w checkout=1 --rate 100
+hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
 ```
 
 - `hornet run` と同じ処理でワークフローを繰り返し実行し、リクエスト数、失敗した反復の数、ステップごとの p50 / p95 / p99 を出します
 - `--rate` は 1 秒に始めるワークフローの数です。空いている VU がなく始められなかった分（予定から 0.1 秒を超えて遅れた分）は dropped として数えます
 - `--stage 時間:目標` を並べると、負荷を 0 から順に直線的に増減します。目標は VU 数（`30s:50`）か 1 秒あたりの開始数（`30s:200/s`）で、混ぜて使うことはできません。開始数のときの `--vus` は同時に動く上限です
+- `-w` を複数並べると、`ID=重み` の比率で混ぜて実行します。入力（`-i`）は共通です
+- `--mix-from HAR` は、記録した通信に含まれる操作の数に最も近くなるように、各ワークフローの比率を決めます（`-w` で候補を絞れます）。決めた比率と、操作ごとの「記録での割合 → 計画した割合」を stderr に出します。OpenAPI にないリクエストは数えません。ワークフローのステップは 1 回ずつ実行するものとして数え、`goto` と `retry` は考えません。再現するのは比率だけで、記録した時刻や速さは再現しません
 - 接続は VU ごとに使い回し、Cookie は反復ごとに空にします
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です

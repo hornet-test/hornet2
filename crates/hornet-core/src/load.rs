@@ -1,4 +1,4 @@
-//! Runs one workflow over and over from many virtual users (VUs).
+//! Runs workflows over and over from many virtual users (VUs).
 //!
 //! Every iteration runs like [`run_workflow`](crate::run_workflow), so load tests resolve,
 //! send and check requests exactly as `hornet run` does.
@@ -18,6 +18,16 @@ use crate::openapi::Sources;
 use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
 use crate::threshold::{Threshold, ThresholdResult};
+
+/// A workflow to put load on with.
+#[derive(Debug, Clone)]
+pub struct LoadWorkflow {
+    pub id: String,
+    /// How often it runs relative to the other workflows.
+    pub weight: f64,
+    /// Its inputs, a JSON object.
+    pub inputs: Value,
+}
 
 #[derive(Debug, Clone)]
 pub struct LoadOptions {
@@ -57,10 +67,18 @@ pub struct StepStats {
     pub latency: Latency,
 }
 
+/// How often a workflow ran as an iteration, not counting nested runs.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStats {
+    pub iterations: u64,
+    pub failed: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadReport {
-    pub workflow_id: String,
+    pub workflows: IndexMap<String, WorkflowStats>,
     /// Whether every threshold was met.
     pub passed: bool,
     pub thresholds: Vec<ThresholdResult>,
@@ -86,8 +104,7 @@ const MAX_ERRORS: usize = 20;
 const SHARDS: usize = 16;
 
 struct Stats {
-    iterations: u64,
-    failed: u64,
+    workflows: IndexMap<String, WorkflowStats>,
     all: Histogram<u64>,
     steps: IndexMap<String, (Histogram<u64>, u64)>,
     errors: BTreeMap<String, u64>,
@@ -103,8 +120,7 @@ fn histogram() -> Histogram<u64> {
 impl Stats {
     fn new() -> Self {
         Stats {
-            iterations: 0,
-            failed: 0,
+            workflows: IndexMap::new(),
             all: histogram(),
             steps: IndexMap::new(),
             errors: BTreeMap::new(),
@@ -112,10 +128,10 @@ impl Stats {
     }
 
     fn add(&mut self, report: &WorkflowReport) {
-        self.iterations += 1;
-        if !report.passed {
-            self.failed += 1;
-        }
+        let id = report.workflow_id.clone();
+        let w = self.workflows.entry(id).or_default();
+        w.iterations += 1;
+        w.failed += u64::from(!report.passed);
         self.workflow(report);
     }
 
@@ -163,8 +179,11 @@ impl Stats {
     }
 
     fn merge(&mut self, other: Stats) {
-        self.iterations += other.iterations;
-        self.failed += other.failed;
+        for (id, stats) in other.workflows {
+            let w = self.workflows.entry(id).or_default();
+            w.iterations += stats.iterations;
+            w.failed += stats.failed;
+        }
         self.all += other.all;
         for (id, (h, failed)) in other.steps {
             let step = self.steps.entry(id).or_insert_with(|| (histogram(), 0));
@@ -228,22 +247,64 @@ impl Schedule {
     }
 }
 
-/// Runs a workflow under load. Iterations that are under way when the
+/// Picks workflows in proportion to their weights.
+struct Picker {
+    /// Upper end of each workflow's share of `0.0..1.0`.
+    ends: Vec<f64>,
+    next: AtomicU64,
+}
+
+impl Picker {
+    fn new(workflows: &[LoadWorkflow]) -> Result<Self, String> {
+        if workflows.is_empty() {
+            return Err("no workflow to run".into());
+        }
+        if let Some(w) = workflows
+            .iter()
+            .find(|w| !w.weight.is_finite() || w.weight <= 0.0)
+        {
+            return Err(format!("the weight of `{}` must be above zero", w.id));
+        }
+        let total: f64 = workflows.iter().map(|w| w.weight).sum();
+        let mut sum = 0.0;
+        let ends = workflows.iter().map(|w| {
+            sum += w.weight / total;
+            sum
+        });
+        Ok(Picker {
+            ends: ends.collect(),
+            next: AtomicU64::new(0),
+        })
+    }
+
+    /// Multiples of the golden ratio spread evenly over the shares, so even a
+    /// short run is close to the weights, and the order is the same each time.
+    fn pick(&self) -> usize {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let at = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) as f64 / 2f64.powi(64);
+        let last = self.ends.len() - 1;
+        self.ends.iter().position(|end| at < *end).unwrap_or(last)
+    }
+}
+
+/// Runs workflows under load. Iterations that are under way when the
 /// duration ends are finished and counted.
 pub async fn run_load(
     doc: ArazzoDocument,
     sources: Sources,
-    workflow_id: &str,
-    inputs: Value,
+    workflows: Vec<LoadWorkflow>,
     opts: &LoadOptions,
 ) -> Result<LoadReport, String> {
     if opts.vus == 0 {
         return Err("at least one VU is needed".into());
     }
+    let picker = Arc::new(Picker::new(&workflows)?);
+    let ids: Vec<&str> = workflows.iter().map(|w| w.id.as_str()).collect();
     let mut thresholds = opts.thresholds.clone();
     for t in &mut thresholds {
-        t.bind(&doc, &[workflow_id])?;
+        t.bind(&doc, &ids)?;
     }
+    let workflows = Arc::new(workflows);
     let doc = Arc::new(doc);
     let sources = Arc::new(sources);
     let shards: Arc<Vec<Mutex<Stats>>> =
@@ -271,13 +332,14 @@ pub async fn run_load(
     let mut vus = tokio::task::JoinSet::new();
     for (vu, run_opts) in clients.into_iter().enumerate() {
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
-        let (schedule, inputs) = (schedule.clone(), inputs.clone());
-        let id = workflow_id.to_string();
+        let (schedule, picker) = (schedule.clone(), picker.clone());
+        let workflows = workflows.clone();
         vus.spawn(async move {
             let sessions = SessionPool::default();
             while schedule.wait(vu).await {
-                let inputs = inputs.clone();
-                let report = run_pooled(&doc, &sources, &id, inputs, &run_opts, &sessions).await;
+                let w = &workflows[picker.pick()];
+                let inputs = w.inputs.clone();
+                let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, &sessions).await;
                 shards[vu % SHARDS]
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -296,14 +358,14 @@ pub async fn run_load(
         total.merge(std::mem::replace(&mut *stats, Stats::new()));
     }
     let planned = opts.profile.planned().unwrap_or(0);
+    let iterations = total.workflows.values().map(|w| w.iterations).sum();
     let mut report = LoadReport {
-        workflow_id: workflow_id.to_string(),
         passed: false,
         thresholds: Vec::new(),
         seconds,
-        iterations: total.iterations,
-        failed_iterations: total.failed,
-        dropped_iterations: planned.saturating_sub(total.iterations),
+        iterations,
+        failed_iterations: total.workflows.values().map(|w| w.failed).sum(),
+        dropped_iterations: planned.saturating_sub(iterations),
         requests: total.all.len(),
         requests_per_second: total.all.len() as f64 / seconds,
         latency: latency(&total.all),
@@ -319,6 +381,7 @@ pub async fn run_load(
             })
             .collect(),
         errors: total.errors,
+        workflows: total.workflows,
     };
     report.thresholds = thresholds.iter().map(|t| t.check(&report)).collect();
     let errors_allowed = thresholds.iter().any(Threshold::limits_errors);
@@ -326,4 +389,28 @@ pub async fn run_load(
         && (errors_allowed || report.failed_iterations == 0)
         && report.thresholds.iter().all(|t| t.passed);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_workflows_by_weight() {
+        let workflow = |id: &str, weight| LoadWorkflow {
+            id: id.into(),
+            weight,
+            inputs: Value::Null,
+        };
+        let all = [workflow("a", 90.0), workflow("b", 9.0), workflow("c", 1.0)];
+        let picker = Picker::new(&all).unwrap();
+        let mut counts = [0; 3];
+        for _ in 0..1000 {
+            counts[picker.pick()] += 1;
+        }
+        for (count, expected) in counts.iter().zip([900i32, 90, 10]) {
+            assert!((count - expected).abs() <= 3, "{counts:?}");
+        }
+        assert!(Picker::new(&[]).is_err() && Picker::new(&[workflow("a", 0.0)]).is_err());
+    }
 }
