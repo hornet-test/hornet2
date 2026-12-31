@@ -1,0 +1,15 @@
+# File storage: drives, folders, version tags, share links.
+- send: GET /v1/drives
+  receive: {value: [{id: b!x81a, name: Docs, owner: {user: {id: u-19, displayName: Ann}}}]}
+- send: "GET /v1/drives/${0#/value/0/id}/children"
+  receive: {value: [{id: 01ABC, name: plan.txt, eTag: "v3-01ABC", size: 640}, {id: 01ABD, name: old, eTag: "v1-01ABD", size: 0}]}
+- send: "PUT /v1/items/${1#/value/0/id}/content"
+  headers: {If-Match: "${1#/value/0/eTag}"}
+  json: {text: hello, size: 5}
+  receive: {id: 01ABC, name: plan.txt, eTag: "v4-01ABC", size: 5}
+- send: "POST /v1/items/${1#/value/0/id|2#/id}/links"
+  json: {type: view, expires: 7}
+  status: 201
+  receive: {link: {code: Zq8, type: view, url: "https://s.test/Zq8"}}
+- send: "GET /v1/shares/${3#/link/code}"
+  receive: {name: plan.txt, size: 5}

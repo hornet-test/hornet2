@@ -1,0 +1,16 @@
+# Bank transfer: accounts, a consent, an idempotency key made by the client.
+- send: GET /open-banking/accounts
+  receive: {Data: {Account: [{AccountId: "22289", Currency: GBP, Nickname: Bills}, {AccountId: "31820", Currency: GBP, Nickname: Home}]}}
+- send: "GET /open-banking/accounts/${0#/Data/Account/1/AccountId}/balances"
+  receive: {Data: {Balance: [{AccountId: "31820", Amount: {Amount: "1230.00", Currency: GBP}, Type: InterimAvailable}]}}
+- send: POST /open-banking/payees
+  json: {Name: Tom, SortCode: "112800", AccountNumber: "80200110"}
+  status: 201
+  receive: {PayeeId: 9, Name: Tom}
+- send: POST /open-banking/transfers
+  headers: {Idempotency-Key: FRESCO-21302-GFX-20}
+  json: {FromAccountId: "${0#/Data/Account/1/AccountId|1#/Data/Balance/0/AccountId}", PayeeId: "${2#/PayeeId}", Amount: "50.00", Currency: GBP}
+  status: 201
+  receive: {TransferId: 58, Status: Pending, Links: {Self: /open-banking/transfers/58}}
+- send: "GET /open-banking/transfers/${3#/TransferId}"
+  receive: {TransferId: 58, Status: Done}

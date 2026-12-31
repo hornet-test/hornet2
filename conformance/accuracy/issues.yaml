@@ -1,0 +1,21 @@
+# An issue tracker shaped like GitHub's REST API: `number` is in the URL, `id` is not.
+- send: GET /repos/acme/web/issues?state=open&per_page=2
+  receive:
+    - {id: 2501234567, number: 41, title: Broken link, user: {login: bob, id: 583231}, comments: 2}
+    - {id: 2501234570, number: 39, title: Typo, user: {login: eve, id: 583240}, comments: 0}
+- send: "GET /repos/acme/web/issues/${0#/0/number}"
+  receive: {id: 2501234567, number: 41, title: Broken link, state: open}
+- send: POST /repos/acme/web/issues
+  json: {title: Crash on save, labels: [bug]}
+  status: 201
+  receive: {id: 2501234999, number: 42, title: Crash on save, state: open}
+- send: "POST /repos/acme/web/issues/${2#/number}/comments"
+  json: {body: Looking into it}
+  status: 201
+  receive: {id: 998877665, body: Looking into it}
+- send: "PATCH /repos/acme/web/issues/comments/${3#/id}"
+  json: {body: Fixed}
+  receive: {id: 998877665, body: Fixed}
+- send: "PATCH /repos/acme/web/issues/${2#/number}"
+  json: {state: closed}
+  receive: {id: 2501234999, number: 42, state: closed}

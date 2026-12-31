@@ -1,0 +1,12 @@
+# Path words and body values that only look like names from earlier responses.
+- send: GET /api/users
+  receive: {users: [{id: 4, username: admin, role: admin}, {id: 6, username: mika, role: staff}], key: stats}
+- send: GET /api/admin/stats
+  receive: {users: 2, projects: [{key: open, number: 7, name: Open}], version: 4}
+- send: GET /api/tickets/open?priority=7
+  receive: [{id: 11, number: 6, level: 4}]
+- send: PATCH /api/settings
+  json: {version: 4, theme: open, retries: 7, staff: 6}
+  receive: {version: 5}
+- send: "GET /api/users/${0#/users/1/username}/tickets"
+  receive: []

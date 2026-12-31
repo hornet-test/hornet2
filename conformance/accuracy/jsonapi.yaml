@@ -1,0 +1,11 @@
+# JSON:API documents: every resource sits under `data`, ids are strings.
+- send: GET /people
+  receive: {data: [{type: people, id: "4", attributes: {name: Dan}}, {type: people, id: "9", attributes: {name: Eva}}]}
+- send: POST /articles
+  json: {data: {type: articles, attributes: {title: Rails}, relationships: {author: {data: {type: people, id: "${0#/data/1/id}"}}}}}
+  status: 201
+  receive: {data: {type: articles, id: "27", attributes: {title: Rails}}}
+- send: "GET /articles/${1#/data/id}"
+  receive: {data: {type: articles, id: "27", attributes: {title: Rails}, relationships: {author: {data: {type: people, id: "9"}}}}}
+- send: "GET /people/${0#/data/1/id|2#/data/relationships/author/data/id}"
+  receive: {data: {type: people, id: "9", attributes: {name: Eva}}}

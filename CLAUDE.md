@@ -14,7 +14,8 @@ crates/hornet-core/   library: model, loader, validate, expr (runtime expression
                       import (HAR -> Arazzo/OpenAPI, dependency inference)
 crates/hornet-cli/    the `hornet` binary (clap): validate, run, import har
 conformance/          spec cases shared by tests; see conformance/README.md
-                      (import/ holds labelled HAR captures)
+                      (import/ holds labelled HAR captures, accuracy/
+                      flows that measure dependency inference)
 ```
 
 ## Commands

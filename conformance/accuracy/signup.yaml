@@ -1,0 +1,18 @@
+# Self-service sign-up: the client's own values are echoed back, then reused.
+- send: POST /signup
+  json: {email: zoe@example.com, username: zoe2027, password: Tr0ub4dor-3}
+  status: 201
+  receive: {userId: 90211, email: zoe@example.com, username: zoe2027, verification: {id: vrf-3391ab, channel: email}}
+- send: "POST /verifications/${0#/verification/id}/confirm"
+  json: {code: "123456"}
+  receive: {verified: true, attempts: 1}
+- send: POST /sessions
+  json: {email: zoe@example.com, password: Tr0ub4dor-3}
+  receive: {sessionToken: sess-77f0a1b2c3, user: {id: 90211, orgs: [{id: 15, role: owner}]}}
+- send: "GET /users/${0#/userId|2#/user/id}"
+  headers: {X-Session-Token: "${2#/sessionToken}"}
+  receive: {id: 90211, email: zoe@example.com, locale: ja}
+- send: "PUT /orgs/${2#/user/orgs/0/id}/settings"
+  headers: {X-Session-Token: "${2#/sessionToken}"}
+  json: {locale: en, seats: 15}
+  receive: {locale: en, seats: 15}
