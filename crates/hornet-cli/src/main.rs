@@ -1,5 +1,6 @@
 mod import;
 mod junit;
+mod record;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,6 +41,11 @@ enum Command {
         #[command(subcommand)]
         command: ImportCommand,
     },
+    /// Record traffic through a local proxy and turn it into a workflow.
+    ///
+    /// Point the client at the address `record` listens on; requests are
+    /// passed on to the target. Ctrl-C stops recording and writes the files.
+    Record(record::Args),
     /// Run workflows against the APIs their source descriptions describe.
     Run {
         /// Arazzo file (YAML or JSON).
@@ -136,13 +142,16 @@ fn main() -> ExitCode {
                 force,
             } => import::run(
                 &file,
-                &output,
-                openapi.as_deref(),
-                origin,
-                workflow_id,
-                force,
+                &import::Options {
+                    output: &output,
+                    openapi: openapi.as_deref(),
+                    origins: origin,
+                    workflow_id,
+                    force,
+                },
             ),
         },
+        Command::Record(args) => record::run(args),
         Command::Run {
             file,
             workflows,
