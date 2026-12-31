@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::model::{OutputValue, Selector, TypeSpec};
 
-use super::capture::{BodyKind, JarNames, RawStep, RespBody, split_path};
+use super::capture::{BodyKind, JarNames, RawStep, RespBody, in_words, split_path};
 use super::naming::{camel, context_key, sanitize, sanitize_output, singularize_last, words};
 use super::openapi::{GenDoc, Matched};
 use super::secrets::{auth_token, mentions_secret_key, secret_name};
@@ -113,6 +113,10 @@ struct Producer {
     expr: OutputValue,
     hint: String,
     context: Option<String>,
+    /// The kind of resource the value belongs to, whatever the value's name.
+    owner: Option<String>,
+    /// The request path of the step, to tell a resource's own version.
+    path: String,
     value: String,
     kind: PKind,
     order: usize,
@@ -132,7 +136,12 @@ pub(crate) struct Leaf {
     pub value: String,
     pub kind: PKind,
     pub secret: bool,
+    /// The `type` of the JSON:API resource the value sits in.
+    pub resource_type: Option<String>,
 }
+
+/// Keys that wrap a resource without saying what it is.
+const WRAPPERS: &str = "data items results result nodes node edges records record entries list rows content hits payload response parent";
 
 pub(crate) fn expression_like(s: &str) -> bool {
     crate::expr::looks_like_expression(s) || s.contains("{$")
@@ -207,8 +216,38 @@ fn low_info_name_is_identifier(hint: &str) -> bool {
                 | "no"
                 | "token"
                 | "handle"
+                | "username"
+                | "login"
         )
     })
+}
+
+fn is_user_name(hint: &str) -> bool {
+    words(hint)
+        .last()
+        .is_some_and(|w| matches!(w.as_str(), "username" | "login" | "handle"))
+}
+
+/// `/issues/42` names the issue by its `number`, and `build: 318` does so in
+/// a body: a field that refers to a resource can hold any of its identifiers.
+fn identifies(hint: &str, ctx: &Option<String>, key: &str, owner: &Option<String>) -> bool {
+    let refers_to = if is_id_name(hint) {
+        id_context(hint, ctx)
+    } else {
+        context_key(hint)
+    };
+    low_info_name_is_identifier(key)
+        && words(key).len() == 1
+        && owner.is_some()
+        && refers_to == *owner
+}
+
+/// A short id such as `01ABC`: too weak to link anywhere, but enough for a
+/// path segment when the earlier response called it an id.
+fn is_short_id(s: &str) -> bool {
+    s.len() >= 4
+        && s.bytes().any(|b| b.is_ascii_digit())
+        && s.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 fn words_agree(a: &[String], b: &[String]) -> bool {
@@ -335,16 +374,35 @@ fn json_pointer(tokens: &[String]) -> String {
         .collect()
 }
 
+/// The type of a JSON:API resource object or resource identifier.
+fn json_api_type(map: &serde_json::Map<String, Value>) -> Option<&str> {
+    let known = |k: &String| {
+        matches!(
+            k.as_str(),
+            "type" | "id" | "attributes" | "relationships" | "links" | "meta"
+        )
+    };
+    (map.contains_key("id") && map.keys().all(known))
+        .then(|| map.get("type")?.as_str())
+        .flatten()
+}
+
 /// Walks a JSON value collecting scalar leaves. `secret` is inherited from
 /// any secret-like ancestor key.
 pub(crate) fn collect_leaves(value: &Value, hint: &str, out: &mut Vec<Leaf>) {
     fn walk(v: &Value, path: &mut Vec<String>, hint: &str, secret: bool, out: &mut Vec<Leaf>) {
         match v {
             Value::Object(map) => {
+                let start = out.len();
                 for (key, val) in map {
                     path.push(key.clone());
                     walk(val, path, key, secret || secret_name(key), out);
                     path.pop();
+                }
+                if let Some(t) = json_api_type(map) {
+                    for leaf in &mut out[start..] {
+                        leaf.resource_type.get_or_insert_with(|| t.to_string());
+                    }
                 }
             }
             Value::Array(items) => {
@@ -360,6 +418,7 @@ pub(crate) fn collect_leaves(value: &Value, hint: &str, out: &mut Vec<Leaf>) {
                 value: s.clone(),
                 kind: PKind::JsonString,
                 secret,
+                resource_type: None,
             }),
             Value::Number(n) => out.push(Leaf {
                 tokens: path.clone(),
@@ -367,6 +426,7 @@ pub(crate) fn collect_leaves(value: &Value, hint: &str, out: &mut Vec<Leaf>) {
                 value: n.to_string(),
                 kind: PKind::JsonNumber,
                 secret,
+                resource_type: None,
             }),
             _ => {}
         }
@@ -427,16 +487,26 @@ fn enclosing_key(tokens: &[String]) -> Option<String> {
     tokens[..tokens.len() - 1]
         .iter()
         .rev()
-        .find(|t| !t.is_empty() && !t.bytes().all(|b| b.is_ascii_digit()))
+        .find(|t| {
+            !t.is_empty()
+                && !t.bytes().all(|b| b.is_ascii_digit())
+                && !in_words(WRAPPERS, &t.to_ascii_lowercase())
+        })
         .and_then(|k| context_key(k))
 }
 
-fn leaf_context(tokens: &[String], hint: &str, fallback: &Option<String>) -> Option<String> {
-    if words(hint) == ["id"] {
-        enclosing_key(tokens).or_else(|| fallback.clone())
-    } else {
-        None
-    }
+/// The kind of resource a JSON value belongs to: its JSON:API type, the
+/// nearest key that names one, or the resource of the request.
+fn leaf_owner(leaf: &Leaf, fallback: &Option<String>) -> Option<String> {
+    (leaf.resource_type.as_deref().and_then(context_key))
+        .or_else(|| enclosing_key(&leaf.tokens))
+        .or_else(|| fallback.clone())
+}
+
+fn leaf_context(leaf: &Leaf, fallback: &Option<String>) -> Option<String> {
+    (words(&leaf.hint) == ["id"])
+        .then(|| leaf_owner(leaf, fallback))
+        .flatten()
 }
 
 fn atom(
@@ -462,6 +532,7 @@ pub(crate) fn build_model(
     step: &RawStep,
     matched: Option<&Matched>,
     secrets: &HashSet<String>,
+    word_keys: &[Option<String>],
     warn: &mut Vec<String>,
 ) -> (RequestModel, Vec<Atom>) {
     let mut atoms = Vec::new();
@@ -482,7 +553,10 @@ pub(crate) fn build_model(
             {
                 param_name_for(&step.decoded_segments, i, &mut used_params)
             }
-            None => String::new(),
+            None => match word_keys.get(i) {
+                Some(Some(name)) if used_params.insert(name.clone()) => name.clone(),
+                _ => String::new(),
+            },
         };
         if !hint.is_empty() && !decoded.is_empty() {
             let context = bare_id_context(&hint, &resource);
@@ -587,7 +661,7 @@ pub(crate) fn build_model(
                 } else {
                     JsonKind::Number
                 });
-                let context = leaf_context(&leaf.tokens, &leaf.hint, &resource);
+                let context = leaf_context(&leaf, &resource);
                 let secret_text =
                     leaf.kind == PKind::JsonString && mentions_secret_key(&leaf.value);
                 let mut a = atom(
@@ -742,6 +816,8 @@ pub(crate) struct Builder {
     producers: Vec<Producer>,
     by_value: HashMap<String, Vec<usize>>,
     sent: HashMap<String, Vec<(String, Option<String>)>>,
+    /// Words in request paths that no response had provided.
+    path_words: HashSet<String>,
     pub(crate) secrets: HashSet<String>,
     jar: JarNames,
     /// Whether a later step relies on cookies set by earlier responses.
@@ -765,6 +841,7 @@ impl Builder {
             producers: Vec::new(),
             by_value: HashMap::new(),
             sent: HashMap::new(),
+            path_words: HashSet::new(),
             secrets,
             jar: JarNames::default(),
             cookie_jar: false,
@@ -837,6 +914,7 @@ impl Builder {
     pub(crate) fn resolve(
         &mut self,
         a: &Atom,
+        path: &str,
         warn: &mut Vec<String>,
     ) -> Option<(String, Option<(String, String)>)> {
         if a.force_input {
@@ -861,15 +939,24 @@ impl Builder {
             if !kind_compatible(a.kind, p.kind) {
                 continue;
             }
-            let agree = names_match(&a.hint, &a.context, &p.hint, &p.context);
-            if low
-                && (!agree
-                    || !low_info_name_is_identifier(&a.hint)
-                    || !low_info_name_is_identifier(&p.hint))
-            {
+            let own_key = identifies(&a.hint, &a.context, &p.hint, &p.owner);
+            let agree = own_key || names_match(&a.hint, &a.context, &p.hint, &p.context);
+            // Sent back to the resource it was read from, as optimistic
+            // locking asks for.
+            let version = words(&a.hint) == ["version"] && a.hint == p.hint && path == p.path;
+            let identifiers =
+                low_info_name_is_identifier(&a.hint) && low_info_name_is_identifier(&p.hint);
+            let short_id =
+                matches!(a.loc, Loc::Path(_)) && is_short_id(&a.value) && is_id_name(&p.hint);
+            if low && !version && !own_key && !short_id && !(agree && identifiers) {
                 continue;
             }
-            let ctx = context_matches(&a.hint, &a.context, &p.hint, &p.context);
+            // Long numbers are also amounts and counts.
+            let number = a.value.bytes().all(|b| b.is_ascii_digit());
+            if number && !agree && !low_info_name_is_identifier(&p.hint) {
+                continue;
+            }
+            let ctx = own_key || context_matches(&a.hint, &a.context, &p.hint, &p.context);
             let key = (!ctx, !agree, p.step_index, p.order);
             if best.is_none_or(|(_, best_key)| key < best_key) {
                 best = Some((pi, key));
@@ -899,7 +986,52 @@ impl Builder {
             .push((a.hint.clone(), a.context.clone()));
     }
 
-    fn already_sent(&self, value: &str, hint: &str, context: &Option<String>) -> bool {
+    /// For each path segment that is a plain word: the parameter name to use
+    /// when an earlier response gave the word as a slug, key or user name.
+    pub(crate) fn word_keys(&mut self, step: &RawStep) -> Vec<Option<String>> {
+        let segments = &step.decoded_segments;
+        let mut out = vec![None; segments.len()];
+        for (i, word) in segments.iter().enumerate().skip(1) {
+            if looks_like_identifier(word) || self.path_words.contains(word) {
+                continue;
+            }
+            let collection = context_key(&segments[i - 1]);
+            let plural = collection != Some(camel(&words(&segments[i - 1])));
+            let key = self
+                .by_value
+                .get(word)
+                .into_iter()
+                .flatten()
+                .find_map(|&pi| {
+                    let p = &self.producers[pi];
+                    // A user appears under many names; other keys count only
+                    // in the collection they belong to.
+                    let fits = (plural && is_user_name(&p.hint))
+                        || (is_short_id(word) && is_id_name(&p.hint))
+                        || (p.owner == collection && low_info_name_is_identifier(&p.hint));
+                    fits.then(|| words(&p.hint).pop()).flatten()
+                });
+            match (key, &collection) {
+                (Some(key), Some(c)) => {
+                    let mut name = words(c);
+                    name.push(key);
+                    out[i] = Some(camel(&name));
+                }
+                _ => {
+                    self.path_words.insert(word.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn already_sent(
+        &self,
+        value: &str,
+        hint: &str,
+        context: &Option<String>,
+        owner: &Option<String>,
+    ) -> bool {
         let Some(previous) = self.sent.get(value) else {
             return false;
         };
@@ -908,7 +1040,7 @@ impl Builder {
         }
         previous
             .iter()
-            .any(|(h, c)| names_match(h, c, hint, context))
+            .any(|(h, c)| names_match(h, c, hint, context) || identifies(h, c, hint, owner))
     }
 
     pub(crate) fn add_producers(
@@ -918,6 +1050,7 @@ impl Builder {
         step: &RawStep,
         resource: Option<String>,
     ) {
+        let path = step.raw_segments.join("/");
         let mut leaves = Vec::new();
         match &step.resp_body {
             RespBody::Json(v) => collect_leaves(v, "body", &mut leaves),
@@ -927,12 +1060,13 @@ impl Builder {
                 value: t.clone(),
                 kind: PKind::Text,
                 secret: false,
+                resource_type: None,
             }),
             _ => {}
         }
         for l in leaves {
-            let context = leaf_context(&l.tokens, &l.hint, &resource);
-            if self.already_sent(&l.value, &l.hint, &context) {
+            let (context, owner) = (leaf_context(&l, &resource), leaf_owner(&l, &resource));
+            if self.already_sent(&l.value, &l.hint, &context, &owner) {
                 continue;
             }
             let expr = if l.tokens.is_empty() {
@@ -950,6 +1084,8 @@ impl Builder {
                 expr: OutputValue::Expression(expr),
                 hint: l.hint,
                 context,
+                owner,
+                path: path.clone(),
                 value: l.value,
                 kind: l.kind,
                 order: self.producer_order,
@@ -957,9 +1093,7 @@ impl Builder {
             });
         }
         for (name, value) in &step.resp_headers {
-            if super::capture::in_words(IGNORED_RESP_HEADERS, &name.to_ascii_lowercase())
-                || value.is_empty()
-            {
+            if in_words(IGNORED_RESP_HEADERS, &name.to_ascii_lowercase()) || value.is_empty() {
                 continue;
             }
             if !name
@@ -969,7 +1103,7 @@ impl Builder {
                 continue;
             }
             let context = bare_id_context(name, &resource);
-            if self.already_sent(value, name, &context) {
+            if self.already_sent(value, name, &context, &None) {
                 continue;
             }
             self.push_producer(Producer {
@@ -978,6 +1112,8 @@ impl Builder {
                 expr: OutputValue::Expression(format!("$response.header.{name}")),
                 hint: name.clone(),
                 context,
+                owner: None,
+                path: path.clone(),
                 value: value.clone(),
                 kind: PKind::Text,
                 order: self.producer_order,
@@ -985,7 +1121,7 @@ impl Builder {
             });
         }
         for f in &step.page_fields {
-            if self.already_sent(&f.value, &f.name, &None) {
+            if self.already_sent(&f.value, &f.name, &None, &None) {
                 continue;
             }
             self.push_producer(Producer {
@@ -999,6 +1135,8 @@ impl Builder {
                 })),
                 hint: f.name.clone(),
                 context: None,
+                owner: None,
+                path: path.clone(),
                 value: f.value.clone(),
                 kind: PKind::Text,
                 order: self.producer_order,

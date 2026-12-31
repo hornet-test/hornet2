@@ -1,0 +1,20 @@
+# Help desk: ticket references, agents, queues; snake_case, `count` lists.
+- send: POST /auth/session
+  json: {login: ops, password: hunter2-long}
+  status: 201
+  receive: {session: {token: 9c1185a5c5e9fc54612808977ee8f548, expires: 1798790000}, agent: {agent_id: 14, queue_id: 3}}
+- send: "GET /queues/${0#/agent/queue_id}/tickets?status=new"
+  headers: {X-Auth-Token: "${0#/session/token}"}
+  receive: {count: 2, tickets: [{ticket_id: 640, ref: HD-640, subject: Printer, requester: {id: 88, name: Pat}}, {ticket_id: 641, ref: HD-641, subject: VPN, requester: {id: 89, name: Sam}}]}
+- send: "PUT /tickets/${1#/tickets/0/ticket_id}/assignee"
+  headers: {X-Auth-Token: "${0#/session/token}"}
+  json: {agent_id: "${0#/agent/agent_id}"}
+  receive: {ticket_id: 640, status: open}
+- send: "GET /customers/${1#/tickets/0/requester/id}"
+  headers: {X-Auth-Token: "${0#/session/token}"}
+  receive: {id: 88, name: Pat, plan: gold}
+- send: "POST /tickets/${1#/tickets/0/ticket_id|2#/ticket_id}/replies"
+  headers: {X-Auth-Token: "${0#/session/token}"}
+  json: {text: On it, status: new, minutes: 14}
+  status: 201
+  receive: {reply_id: 5, ticket_id: 640}

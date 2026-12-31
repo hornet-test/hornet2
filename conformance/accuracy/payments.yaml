@@ -1,0 +1,18 @@
+# A payment API shaped like Stripe's: form bodies and prefixed ids.
+- send: POST /v1/customers
+  form: {email: alice@example.com}
+  receive: {id: cus_NffrFeUfNV2Hib, object: customer, created: 1798700000}
+- send: POST /v1/payment_methods
+  form: {type: card}
+  receive: {id: pm_1MqLiJLkdIwHu7ix, object: payment_method, type: card}
+- send: "POST /v1/payment_methods/${1#/id}/attach"
+  form: {customer: "${0#/id}"}
+  receive: {id: pm_1MqLiJLkdIwHu7ix, object: payment_method, customer: cus_NffrFeUfNV2Hib}
+- send: POST /v1/payment_intents
+  form: {amount: "2000", currency: usd, customer: "${0#/id|2#/customer}", payment_method: "${1#/id|2#/id}"}
+  receive: {id: pi_3MtwBwLkdIwHu7ix, amount: 2000, client_secret: pi_3MtwBwLkdIwHu7ix_secret_Yr, status: requires_confirmation}
+- send: "POST /v1/payment_intents/${3#/id}/confirm"
+  receive: {id: pi_3MtwBwLkdIwHu7ix, amount: 2000, status: succeeded, latest_charge: ch_3MtwBwLkdIwHu7i1}
+- send: POST /v1/refunds
+  form: {charge: "${4#/latest_charge}", amount: "2000"}
+  receive: {id: re_3MtwBwLkdIwHu7i9, amount: 2000, status: succeeded}

@@ -1,0 +1,15 @@
+# Wiki: space keys, page revisions, a user picked from a search.
+- send: GET /rest/spaces?type=global
+  receive: {results: [{id: 98305, key: DEV, name: Development}, {id: 98306, key: OPS, name: Operations}], start: 0, limit: 25}
+- send: "GET /rest/spaces/${0#/results/1/key}/pages?depth=root"
+  receive: {page: {results: [{id: "65551", title: Runbook, version: {number: 6}}]}}
+- send: GET /rest/users/search?q=mi
+  receive: {users: [{accountId: 5b10a2844c20165700ede21g, displayName: Mia}]}
+- send: "PUT /rest/pages/${1#/page/results/0/id}/owner"
+  json: {ownerId: "${2#/users/0/accountId}"}
+  receive: {id: "65551", ownerId: 5b10a2844c20165700ede21g}
+- send: POST /rest/pages
+  json: {title: On call, space: {key: "${0#/results/1/key}"}, ancestors: [{id: "${1#/page/results/0/id|3#/id}"}]}
+  receive: {id: "65560", title: On call, space: {key: OPS}, version: {number: 1}}
+- send: "DELETE /rest/pages/${4#/id}?limit=25"
+  status: 204

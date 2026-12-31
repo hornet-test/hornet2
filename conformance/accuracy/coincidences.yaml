@@ -1,0 +1,17 @@
+# Nothing here comes from an earlier response except the one marked id.
+- send: GET /products?page=1
+  receive: {items: [{id: 2, stock: 5, status: active, rating: 4}, {id: 5, stock: 2, status: active, rating: 3}], page: 1, total: 2, year: 2026}
+- send: GET /orders?page=2&status=active&limit=5
+  receive: {items: [{id: 1, code: A1, total: 2026}], page: 2, total: 5}
+- send: GET /reports/2026/summary?quarter=4
+  receive: {id: 3, year: 2026, revenue: 120000, visits: 250000}
+- send: GET /stores/5
+  receive: {id: 5, name: Main, phone: "250000"}
+- send: POST /cart
+  json: {productId: "${0#/items/0/id}", quantity: 2, storeId: 5, giftWrap: 1}
+  status: 201
+  receive: {id: 40, quantity: 2, total: 250000}
+- send: POST /budgets
+  json: {year: 2026, amount: 120000, limit: 250000, owner: active}
+  status: 201
+  receive: {id: 41}

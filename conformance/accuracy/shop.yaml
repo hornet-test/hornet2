@@ -1,0 +1,30 @@
+# A JSON shop: list, detail by slug, cart, order.
+- send: POST /api/login
+  json: {email: alice@example.com, password: correct-horse-9}
+  receive: {accessToken: tok_8f3ab21c90de77, expiresIn: 3600, user: {id: 7, name: Alice}}
+- send: GET /api/products?page=1
+  headers: {Authorization: "Bearer ${0#/accessToken}"}
+  receive: {items: [{id: 101, slug: blue-mug, price: 1200}, {id: 102, slug: red-lamp, price: 5400}], page: 1, total: 2}
+- send: "GET /api/products/${1#/items/0/slug}"
+  receive: {id: 101, slug: blue-mug, price: 1200, stock: 3}
+- send: POST /api/cart/items
+  headers: {Authorization: "Bearer ${0#/accessToken}"}
+  json: {productId: "${2#/id|1#/items/0/id}", quantity: 1}
+  status: 201
+  receive: {id: 5012, productId: 101, quantity: 1}
+- send: POST /api/cart/items
+  headers: {Authorization: "Bearer ${0#/accessToken}"}
+  json: {productId: "${1#/items/1/id}", quantity: 2}
+  status: 201
+  receive: {id: 5013, productId: 102, quantity: 2}
+- send: "PATCH /api/cart/items/${3#/id}"
+  json: {quantity: 3}
+  receive: {id: 5012, productId: 101, quantity: 3}
+- send: "DELETE /api/cart/items/${4#/id}"
+  status: 204
+- send: POST /api/orders
+  json: {note: gift}
+  status: 201
+  receive: {id: 0b7e6c1a-5a43-4d0e-9a39-6b1f6a2f7c11, status: pending}
+- send: "GET /api/orders/${7#/id}"
+  receive: {id: 0b7e6c1a-5a43-4d0e-9a39-6b1f6a2f7c11, status: paid}

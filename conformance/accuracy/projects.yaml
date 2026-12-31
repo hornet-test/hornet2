@@ -1,0 +1,22 @@
+# A project tool with small numeric ids that repeat across resources.
+- send: POST /oauth/token
+  form: {grant_type: client_credentials, client_id: ci-client-01, client_secret: s3cr3t-value-55}
+  receive: {access_token: at-51c2e8b9f0aa, token_type: bearer, expires_in: 3600}
+- send: GET /me
+  headers: {Authorization: "Bearer ${0#/access_token}"}
+  receive: {id: 3, name: Mia, team: {id: 12, name: Core}}
+- send: "GET /teams/${1#/team/id}/projects?limit=5"
+  headers: {Authorization: "Bearer ${0#/access_token}"}
+  receive: {data: [{id: 5, name: Web, ownerId: 3}, {id: 6, name: App, ownerId: 4}]}
+- send: "GET /teams/${1#/team/id}/members"
+  headers: {Authorization: "Bearer ${0#/access_token}"}
+  receive: {data: [{id: 3, name: Mia}, {id: 4, name: Leo}]}
+- send: "POST /projects/${2#/data/0/id}/tasks"
+  headers: {Authorization: "Bearer ${0#/access_token}"}
+  json: {title: Write docs, assigneeId: "${3#/data/1/id}", priority: 3}
+  status: 201
+  receive: {data: {id: 88, title: Write docs, assigneeId: 4, status: todo}}
+- send: "PATCH /tasks/${4#/data/id}"
+  headers: {Authorization: "Bearer ${0#/access_token}"}
+  json: {status: done}
+  receive: {data: {id: 88, status: done}}

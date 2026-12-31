@@ -1,0 +1,22 @@
+# Optimistic locking and an upload in two steps.
+- send: GET /docs/77
+  receiveHeaders: {ETag: '"5f2a9c-77"'}
+  receive: {id: 77, title: Draft, version: 4, folderId: 31}
+- send: PUT /docs/77
+  headers: {If-Match: "${0 header ETag}"}
+  json: {title: Final, version: "${0#/version}"}
+  receive: {id: 77, title: Final, version: 5, folderId: 31}
+- send: "GET /folders/${0#/folderId|1#/folderId}"
+  receive: {id: 31, name: Plans, parent: {id: 30, name: Root}}
+- send: "GET /folders/${2#/parent/id}"
+  receive: {id: 30, name: Root}
+- send: POST /uploads
+  json: {name: plan.pdf, size: 1024}
+  status: 201
+  receive: {upload_id: 7c9e66797425, part_size: 1024}
+- send: "POST /uploads/${4#/upload_id}/complete"
+  json: {folder_id: "${2#/id|0#/folderId|1#/folderId}", parts: 1}
+  receive: {file: {id: 660, name: plan.pdf}}
+- send: "POST /docs/77/attachments"
+  json: {file_id: "${5#/file/id}"}
+  status: 201

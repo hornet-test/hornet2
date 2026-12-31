@@ -1,0 +1,10 @@
+# One GraphQL endpoint; values travel in `variables`.
+- send: POST /graphql
+  json: {query: "query { viewer { id projects(first: 2) { nodes { id name } } } }", variables: {}}
+  receive: {data: {viewer: {id: U_kgDOBx1, projects: {nodes: [{id: P_kwDOA11, name: Web}, {id: P_kwDOA12, name: App}]}}}}
+- send: POST /graphql
+  json: {query: "mutation($input: CreateTaskInput!) { createTask(input: $input) { task { id number } } }", variables: {input: {projectId: "${0#/data/viewer/projects/nodes/0/id}", title: Ship it, number: 1}}}
+  receive: {data: {createTask: {task: {id: T_kwDOB900, number: 17}}}}
+- send: POST /graphql
+  json: {query: "mutation($id: ID!) { closeTask(id: $id) { task { closed } } }", variables: {id: "${1#/data/createTask/task/id}"}}
+  receive: {data: {closeTask: {task: {closed: true}}}}

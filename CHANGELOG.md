@@ -1,5 +1,9 @@
 # 変更履歴
 
+## 未リリース
+
+- `hornet import har`: 一覧の ID（`items[0].id` から `productId`）、`data` などに包まれた応答、JSON:API、`number`・`slug`・`key` で指す URL、楽観ロックの `version` もつなぐようにしました。無関係な長い数値はつながなくなりました
+
 ## 0.2.0
 
 Arazzo ワークフローを CI で実行する Rust 製の単一バイナリとして作り直した最初のリリースです。
