@@ -465,6 +465,10 @@ fn sent_values(step: &RawStep) -> Vec<String> {
     out
 }
 
+pub(crate) fn lacks_cookies(step: &RawStep) -> bool {
+    step.cookies.is_empty() && step.set_cookies.is_empty()
+}
+
 /// Pages are noise unless the flow depends on them: keeps a page only when it
 /// is the first to provide a cookie or a hidden field that a kept later
 /// request sends.
@@ -473,9 +477,22 @@ fn drop_unused_pages(
     skipped: &mut IndexMap<String, usize>,
 ) -> Vec<RawStep> {
     let (mut cookie_from, mut field_from) = (HashMap::new(), HashMap::new());
+    let no_cookies = steps.iter().all(|(s, _)| lacks_cookies(s));
+    let first_page: HashMap<String, usize> = steps
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, (_, page))| *page)
+        .map(|(i, (s, _))| (s.origin.clone(), i))
+        .collect();
     for (i, (step, _)) in steps.iter().enumerate() {
         for cookie in &step.set_cookies {
             cookie_from.entry(cookie.clone()).or_insert(i);
+            // A script may copy the cookie into a header.
+            let text = super::infer::cookie_text(&cookie.1);
+            if super::infer::links_without_name(&text) {
+                field_from.entry(text).or_insert(i);
+            }
         }
         for f in &step.page_fields {
             if super::infer::links_without_name(&f.value) {
@@ -492,6 +509,16 @@ fn drop_unused_pages(
         }
         needed.extend(step.cookies.iter().filter_map(|c| cookie_from.get(c)));
         needed.extend(sent_values(&step).iter().filter_map(|v| field_from.get(v)));
+        // Without cookies in the capture, the session's first page is the best
+        // guess for where the XSRF cookie comes from.
+        if no_cookies
+            && step
+                .headers
+                .iter()
+                .any(|(n, _)| super::infer::is_xsrf_header(n))
+        {
+            needed.extend(first_page.get(&step.origin));
+        }
         out.push(step);
     }
     out.reverse();

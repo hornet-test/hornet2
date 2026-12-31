@@ -71,6 +71,8 @@ pub(crate) struct HeaderModel {
     pub name: String,
     pub prefix: String,
     pub value: Slot,
+    /// The cookie whose value the client copied into this header.
+    pub from_cookie: Option<String>,
 }
 
 pub(crate) struct CookieModel {
@@ -93,6 +95,16 @@ pub(crate) struct RequestModel {
     pub cookies: Vec<CookieModel>,
     pub body: BodyModel,
     pub content_type: Option<String>,
+}
+
+/// The header Angular and axios fill from the `XSRF-TOKEN` cookie.
+pub(crate) fn is_xsrf_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("X-XSRF-TOKEN")
+}
+
+/// A cookie value as page scripts usually read it.
+pub(crate) fn cookie_text(value: &str) -> String {
+    crate::encoding::percent_decode(value, false)
 }
 
 struct Producer {
@@ -516,6 +528,7 @@ pub(crate) fn build_model(
                 name: name.clone(),
                 prefix: format!("{scheme} "),
                 value: Slot::Literal(credential.into()),
+                from_cookie: None,
             });
             if !credential.is_empty() {
                 atoms.push(atom(
@@ -533,6 +546,7 @@ pub(crate) fn build_model(
                 name: name.clone(),
                 prefix: String::new(),
                 value: Slot::Literal(value.clone()),
+                from_cookie: None,
             });
             if !value.is_empty() {
                 atoms.push(atom(
@@ -992,6 +1006,34 @@ impl Builder {
             });
         }
         self.set_cookies.extend(step.set_cookies.iter().cloned());
+    }
+
+    /// Reads a header from the cookie jar when it repeats a cookie set by an
+    /// earlier response and nothing else provides the value. Without cookies
+    /// in the capture only the usual XSRF header name can tell.
+    pub(crate) fn header_from_cookie(
+        &mut self,
+        model: &mut RequestModel,
+        a: &Atom,
+        no_cookies: bool,
+    ) -> bool {
+        let Loc::Header(i) = a.loc else { return false };
+        let header = &mut model.headers[i];
+        if !header.prefix.is_empty() || self.by_value.contains_key(&a.value) {
+            return false;
+        }
+        let cookie = if no_cookies {
+            is_xsrf_header(&header.name).then(|| "XSRF-TOKEN".to_string())
+        } else {
+            self.set_cookies
+                .iter()
+                .filter(|(_, v)| links_without_name(&a.value) && cookie_text(v) == a.value)
+                .map(|(name, _)| name.clone())
+                .min()
+        };
+        self.cookie_jar |= cookie.is_some();
+        header.from_cookie = cookie;
+        header.from_cookie.is_some()
     }
 
     /// Leaves out the cookies the cookie jar will send by itself.

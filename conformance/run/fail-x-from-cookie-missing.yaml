@@ -1,0 +1,19 @@
+# No response has set the cookie: the step fails without sending a request.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: xsrf, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: w
+      x-cookie-jar: true
+      steps:
+        - stepId: create
+          operationId: createPet
+          parameters:
+            - { name: X-XSRF-TOKEN, in: header, value: "", x-from-cookie: XSRF-TOKEN }
+workflowId: w
+exchanges: []
+expect:
+  passed: false
+  steps: { create: false }

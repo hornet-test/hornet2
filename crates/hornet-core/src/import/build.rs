@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::encoding::encode_form_component;
 use crate::model::*;
 
-use super::capture::{BodyKind, RawStep, RespBody, build_raw_steps, query_names};
+use super::capture::{BodyKind, RawStep, RespBody, build_raw_steps, lacks_cookies, query_names};
 use super::infer::{
     BodyModel, Builder, JsonKind, Loc, RequestModel, Slot, apply_slot, build_model,
     template_resource,
@@ -134,6 +134,14 @@ fn build_parameters(
         }));
     }
     out.extend(model.headers.iter().map(|h| {
+        if let Some(cookie) = &h.from_cookie {
+            return OrReusable::Inline(Parameter {
+                name: h.name.clone(),
+                location: Some(ParameterLocation::Header),
+                value: json!(""),
+                extensions: IndexMap::from([("x-from-cookie".into(), json!(cookie))]),
+            });
+        }
         let v = if h.prefix.is_empty() {
             h.value.text()
         } else {
@@ -258,6 +266,7 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
         );
         sources.push(source_desc(name, file));
     }
+    let no_cookies = raw_steps.iter().all(lacks_cookies);
     let mut b = Builder::new(secrets.clone());
     b.gen_docs = gen_docs;
     b.gen_by_origin = gen_by_origin;
@@ -267,6 +276,9 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
         let matched = matches[j].clone();
         let (mut model, atoms) = build_model(raw, matched.as_ref(), &b.secrets, &mut warn);
         for a in &atoms {
+            if b.header_from_cookie(&mut model, a, no_cookies) {
+                continue;
+            }
             if let Some((expr, dep)) = b.resolve(a, &mut warn) {
                 let inserted =
                     if matches!(&a.loc, Loc::Json(_)) && matches!(a.kind, Some(JsonKind::String)) {
@@ -417,10 +429,7 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
             .values()
             .any(|o| matches!(o, OutputValue::Selector(_)))
     });
-    let no_cookies = raw_steps
-        .iter()
-        .all(|s| s.cookies.is_empty() && s.set_cookies.is_empty());
-    if from_page && no_cookies {
+    if (from_page || b.cookie_jar) && no_cookies {
         b.cookie_jar = true;
         b.warnings.push(
             "the capture has a page flow but no cookies (browsers can leave them out when exporting); the workflow keeps cookies with x-cookie-jar, and cookies set by a page that was skipped may be missing".into(),

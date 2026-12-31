@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use reqwest::Url;
-use reqwest::cookie::Jar;
+use reqwest::cookie::{CookieStore, Jar};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
-use crate::encoding::{encode_form_component, encode_path_segment};
+use crate::encoding::{encode_form_component, encode_path_segment, percent_decode};
 use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
@@ -53,6 +53,16 @@ impl Session {
         }
         let client = builder.build().map_err(|e| e.to_string())?;
         Ok(Session { client, jar })
+    }
+
+    /// The URL-decoded value of a cookie that would be sent to `url`.
+    fn cookie(&self, url: &Url, name: &str) -> Option<String> {
+        let all = self.jar.cookies(url)?;
+        all.to_str()
+            .ok()?
+            .split("; ")
+            .find_map(|c| c.split_once('=').filter(|(n, _)| *n == name))
+            .map(|(_, v)| percent_decode(v, false))
     }
 }
 
@@ -465,7 +475,22 @@ async fn run_step(
     let mut request = MessageData::default();
     let mut query_string = None;
     let mut values = Vec::new();
+    let mut from_cookies = Vec::new();
     for p in parameters(workflow, step, components)? {
+        if let Some(cookie) = p.extensions.get("x-from-cookie") {
+            match (cookie, p.location) {
+                (Value::String(c), Some(ParameterLocation::Header)) => {
+                    from_cookies.push((p.name, c.clone()));
+                }
+                _ => {
+                    return Err(format!(
+                        "parameter `{}`: x-from-cookie must be a cookie name on an `in: header` parameter",
+                        p.name
+                    ));
+                }
+            }
+            continue;
+        }
         let value = to_text(&rt.resolve(&p.value).map_err(|e| e.to_string())?);
         let location = p
             .location
@@ -508,6 +533,15 @@ async fn run_step(
         url.set_query(Some(&q));
     } else if !request.query.is_empty() {
         url.query_pairs_mut().extend_pairs(&request.query);
+    }
+    for (header, cookie) in from_cookies {
+        let session = session.ok_or_else(|| {
+            format!("header `{header}`: x-from-cookie needs `x-cookie-jar: true` on the workflow")
+        })?;
+        let value = session.cookie(&url, &cookie).ok_or_else(|| {
+            format!("header `{header}`: no earlier response set a cookie `{cookie}` for this URL")
+        })?;
+        request.headers.insert(header, value);
     }
 
     let mut body = None;
