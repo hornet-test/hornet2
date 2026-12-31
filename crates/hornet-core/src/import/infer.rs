@@ -562,6 +562,17 @@ fn leaf_owner(leaf: &Leaf, fallback: &Option<String>) -> Option<String> {
         .or_else(|| fallback.clone())
 }
 
+/// The name of one value of a list: `entry_ids: [5]` holds an entry's id.
+fn item_hint(leaf: &Leaf) -> Option<String> {
+    let digits = |t: &String| t.bytes().all(|b| b.is_ascii_digit());
+    let mut name = words(&leaf.hint);
+    if !leaf.tokens.last().is_some_and(digits) || name.last()? != "ids" {
+        return None;
+    }
+    singularize_last(&mut name);
+    Some(camel(&name))
+}
+
 fn leaf_context(leaf: &Leaf, fallback: &Option<String>) -> Option<String> {
     (words(&leaf.hint) == ["id"])
         .then(|| leaf_owner(leaf, fallback))
@@ -715,13 +726,28 @@ pub(crate) fn build_model(
         BodyKind::Json(value) => {
             let mut leaves = Vec::new();
             collect_leaves(value, "body", &mut leaves);
-            for leaf in leaves {
+            // `/entries/delete` with `ids` is about entries.
+            let segments = &step.decoded_segments;
+            let collection = (1..=segments.len())
+                .rev()
+                .find_map(|i| collection_of(segments, i))
+                .or_else(|| resource.clone());
+            for mut leaf in leaves {
+                // Directus calls the ids of a bulk request `keys`.
+                let keys = matches!(&leaf.tokens[..], [key, _] if key == "keys");
+                let hint = item_hint(&leaf).or(keys.then(|| "id".into()));
+                let one_of_many = hint.is_some();
+                leaf.hint = hint.unwrap_or(leaf.hint);
                 let kind = Some(if leaf.kind == PKind::JsonString {
                     JsonKind::String
                 } else {
                     JsonKind::Number
                 });
-                let context = leaf_context(&leaf, &resource);
+                let context = if leaf.hint == "id" && one_of_many {
+                    collection.clone()
+                } else {
+                    leaf_context(&leaf, &resource)
+                };
                 let secret_text =
                     leaf.kind == PKind::JsonString && mentions_secret_key(&leaf.value);
                 let mut a = atom(
@@ -1216,6 +1242,7 @@ impl Builder {
             _ => {}
         }
         for mut l in leaves {
+            l.hint = item_hint(&l).unwrap_or(l.hint);
             l.hint = self.split_id(l.hint);
             let (context, owner) = (leaf_context(&l, &resource), leaf_owner(&l, &resource));
             if self.already_sent(&l.value, &l.hint, &context, &owner) {
