@@ -338,6 +338,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_received_bodies_on_use() {
+        let read = |text: &str, e: &str| {
+            let rt = Runtime {
+                response: Some(MessageData {
+                    received: ReceivedBody::new(text.into()),
+                    ..MessageData::default()
+                }),
+                ..Runtime::default()
+            };
+            rt.evaluate(&expr::parse(e).unwrap())
+        };
+        assert_eq!(read(r#"{"id": 7}"#, "$response.body#/id"), Some(json!(7)));
+        assert_eq!(read("null", "$response.body"), Some(Value::Null));
+        assert_eq!(read("<p>", "$response.body"), Some(json!("<p>")));
+        assert_eq!(read("<p>", "$response.body#/id"), None);
+        assert_eq!(read("", "$response.body"), None);
+    }
+
+    #[test]
     fn renders_and_resolves() {
         let rt = runtime();
         assert_eq!(
