@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
+use crate::model::{OutputValue, Selector, TypeSpec};
+
 use super::capture::{BodyKind, RawStep, RespBody, split_path};
 use super::naming::{camel, context_key, sanitize, sanitize_output, singularize_last, words};
 use super::openapi::{GenDoc, Matched};
@@ -96,7 +98,7 @@ pub(crate) struct RequestModel {
 struct Producer {
     step_index: usize,
     step_id: String,
-    expr: String,
+    expr: OutputValue,
     hint: String,
     context: Option<String>,
     value: String,
@@ -727,7 +729,9 @@ pub(crate) struct Builder {
     by_value: HashMap<String, Vec<usize>>,
     sent: HashMap<String, Vec<(String, Option<String>)>>,
     pub(crate) secrets: HashSet<String>,
-    pub(crate) set_cookies: HashSet<String>,
+    set_cookies: HashSet<(String, String)>,
+    /// Whether a later step relies on cookies set by earlier responses.
+    pub(crate) cookie_jar: bool,
     input_by_value: HashMap<String, String>,
     input_names: HashSet<String>,
     pub(crate) input_types: indexmap::IndexMap<String, String>,
@@ -749,6 +753,7 @@ impl Builder {
             sent: HashMap::new(),
             secrets,
             set_cookies: HashSet::new(),
+            cookie_jar: false,
             input_by_value: HashMap::new(),
             input_names: HashSet::new(),
             input_types: indexmap::IndexMap::new(),
@@ -807,9 +812,7 @@ impl Builder {
             name = format!("{hint}{k}");
             k += 1;
         }
-        self.steps[si]
-            .outputs
-            .insert(name.clone(), crate::model::OutputValue::Expression(expr));
+        self.steps[si].outputs.insert(name.clone(), expr);
         self.producers[pi].output_name = Some(name.clone());
         (self.producers[pi].step_id.clone(), name)
     }
@@ -870,12 +873,6 @@ impl Builder {
                 .any(|s| s.chars().count() >= 6 && a.value.contains(s.as_str()));
         if secret {
             let n = self.input(&a.hint, &a.value, input_type(a));
-            if matches!(a.loc, Loc::Cookie(_)) && self.set_cookies.contains(&a.value) {
-                warn.push(format!(
-                    "cookie `{}` is set by an earlier response; hornet has no cookie jar, so it is an input",
-                    a.hint
-                ));
-            }
             return Some((format!("$inputs.{n}"), None));
         }
         None
@@ -936,7 +933,7 @@ impl Builder {
             self.push_producer(Producer {
                 step_index: si,
                 step_id: step_id.into(),
-                expr,
+                expr: OutputValue::Expression(expr),
                 hint: l.hint,
                 context,
                 value: l.value,
@@ -964,7 +961,7 @@ impl Builder {
             self.push_producer(Producer {
                 step_index: si,
                 step_id: step_id.into(),
-                expr: format!("$response.header.{name}"),
+                expr: OutputValue::Expression(format!("$response.header.{name}")),
                 hint: name.clone(),
                 context,
                 value: value.clone(),
@@ -973,9 +970,37 @@ impl Builder {
                 output_name: None,
             });
         }
-        for v in &step.set_cookies {
-            self.set_cookies.insert(v.clone());
+        for f in &step.page_fields {
+            if self.already_sent(&f.value, &f.name, &None) {
+                continue;
+            }
+            self.push_producer(Producer {
+                step_index: si,
+                step_id: step_id.into(),
+                expr: OutputValue::Selector(Box::new(Selector {
+                    context: "$response.body".into(),
+                    selector: f.xpath.clone(),
+                    selector_type: TypeSpec::Name("xpath".into()),
+                    extensions: Default::default(),
+                })),
+                hint: f.name.clone(),
+                context: None,
+                value: f.value.clone(),
+                kind: PKind::Text,
+                order: self.producer_order,
+                output_name: None,
+            });
         }
+        self.set_cookies.extend(step.set_cookies.iter().cloned());
+    }
+
+    /// Leaves out the cookies the cookie jar will send by itself.
+    pub(crate) fn without_jar_cookies(&mut self, step: &RawStep) -> RawStep {
+        let mut step = step.clone();
+        let before = step.cookies.len();
+        step.cookies.retain(|c| !self.set_cookies.contains(c));
+        self.cookie_jar |= step.cookies.len() < before;
+        step
     }
 
     fn push_producer(&mut self, producer: Producer) {

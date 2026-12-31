@@ -488,13 +488,7 @@ mod cli_import {
                 "{secret} in file"
             );
         }
-        for want in [
-            "required inputs:",
-            "hornet run",
-            "password",
-            "cookie `sid`",
-            "no cookie jar",
-        ] {
+        for want in ["required inputs:", "hornet run", "password"] {
             assert!(stderr.contains(want), "{want}: {stderr}");
         }
     }

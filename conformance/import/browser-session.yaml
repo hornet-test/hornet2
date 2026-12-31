@@ -1,0 +1,18 @@
+# A server-rendered login with a CSRF field and a rotated session cookie, then
+# API calls from the page. The first page is kept because the login needs its
+# cookie and token; cookies from responses are left to `x-cookie-jar`, and a
+# cookie no response set stays an input.
+har: captures/browser-session.har
+expect:
+  steps: 5
+  dependencies:
+    - {consumer: post-login, producer: get-root, output: csrf}
+    - {consumer: post-api-orders, producer: post-login, output: csrf-token}
+    - {consumer: post-api-avatar, producer: post-login, output: csrf-token}
+    - {consumer: get-api-orders-order-id, producer: post-login, output: csrf-token}
+    - {consumer: get-api-orders-order-id, producer: post-api-orders, output: id}
+  inputs: [password, lang]
+  warnings_contain: ["(`multipart/form-data`) is missing from the capture"]
+  cookieJar: true
+  forbidden: [LoginPageCsrf0001, ShopPageCsrf0002, LoginPassword0003, AnonSession0001, UserSession0002]
+  skipped: {redirect: 2, static: 2}

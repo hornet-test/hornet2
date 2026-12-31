@@ -262,6 +262,7 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
     b.gen_docs = gen_docs;
     b.gen_by_origin = gen_by_origin;
     for (j, raw) in raw_steps.iter().enumerate() {
+        let raw = &b.without_jar_cookies(raw);
         let (mut warn, mut deps) = (Vec::new(), Vec::new());
         let matched = matches[j].clone();
         let (mut model, atoms) = build_model(raw, matched.as_ref(), &b.secrets, &mut warn);
@@ -409,6 +410,26 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
         }
         b.add_producers(si, &step_id, raw, template_resource(&template));
     }
+    // Browsers can export HAR files without cookies. A page in the flow means
+    // a browser session, so replay it as one and say what is unknown.
+    let from_page = b.steps.iter().any(|s| {
+        s.outputs
+            .values()
+            .any(|o| matches!(o, OutputValue::Selector(_)))
+    });
+    let no_cookies = raw_steps
+        .iter()
+        .all(|s| s.cookies.is_empty() && s.set_cookies.is_empty());
+    if from_page && no_cookies {
+        b.cookie_jar = true;
+        b.warnings.push(
+            "the capture has a page flow but no cookies (browsers can leave them out when exporting); the workflow keeps cookies with x-cookie-jar, and cookies set by a page that was skipped may be missing".into(),
+        );
+    }
+    let mut workflow_ext = ext();
+    if b.cookie_jar {
+        workflow_ext.insert("x-cookie-jar".into(), json!(true));
+    }
     let openapi: Vec<GeneratedOpenApi> = b
         .gen_docs
         .into_iter()
@@ -458,7 +479,7 @@ pub fn import_har(har: &super::Har, opts: &ImportOptions) -> Result<ImportResult
             failure_actions: Vec::new(),
             outputs: IndexMap::new(),
             parameters: Vec::new(),
-            extensions: ext(),
+            extensions: workflow_ext,
         }],
         components: None,
         extensions: ext(),
