@@ -1,0 +1,6 @@
+status:
+  get:
+    operationId: getStatus
+    responses:
+      "200":
+        description: ok

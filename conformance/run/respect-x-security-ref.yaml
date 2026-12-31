@@ -1,0 +1,42 @@
+# Security schemes and Path Items written as a `$ref` (OpenAPI 3.1.1,
+# Reference Object and Path Item Object): to the same document, to another
+# file, and through a chain that crosses files. Redocly Respect 2.99.0 sends
+# the same requests.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: referenced schemes, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/refs.openapi.yaml }
+  workflows:
+    - workflowId: refs
+      steps:
+        - stepId: same-document
+          operationId: getReport
+          x-security:
+            - schemeName: alias
+              values: { apiKey: k-1 }
+        - stepId: other-file
+          operationId: getReport
+          x-security:
+            - schemeName: $sourceDescriptions.api.fileBearer
+              values: { token: t-2 }
+        - stepId: chain
+          operationId: getReport
+          x-security:
+            - schemeName: chained
+              values: { username: alice, password: s3cret }
+        - stepId: path-item
+          operationPath: "{$sourceDescriptions.api.url}#/paths/~1status/get"
+workflowId: refs
+exchanges:
+  - request: { method: GET, path: /report, headers: { x-api-key: k-1 } }
+    response: { status: 200 }
+  - request: { method: GET, path: /report, headers: { authorization: Bearer t-2 } }
+    response: { status: 200 }
+  - request: { method: GET, path: /report, headers: { authorization: Basic YWxpY2U6czNjcmV0 } }
+    response: { status: 200 }
+  - request: { method: GET, path: /status }
+    response: { status: 200 }
+expect:
+  passed: true
+  steps: { same-document: true, other-file: true, chain: true, path-item: true }
