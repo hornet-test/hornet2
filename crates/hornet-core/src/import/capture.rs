@@ -117,7 +117,7 @@ fn static_ext(path: &str) -> bool {
         .is_some_and(|(_, ext)| in_words(STATIC_EXT, &ext.to_ascii_lowercase()))
 }
 
-fn binary_mime(mime: &str) -> bool {
+pub(crate) fn binary_mime(mime: &str) -> bool {
     mime.starts_with("image/")
         || mime.starts_with("audio/")
         || mime.starts_with("video/")
