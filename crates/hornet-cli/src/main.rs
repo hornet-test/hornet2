@@ -183,6 +183,7 @@ async fn run(
     let opts = RunOptions {
         base_url,
         client: reqwest::Client::new(),
+        no_proxy: false,
     };
     let base_dir = file.parent().unwrap_or(std::path::Path::new("."));
     let (mut sources, errors) = Sources::load_files(&doc, base_dir);

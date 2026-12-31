@@ -46,6 +46,8 @@ hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
 - successCriteria がないステップは、ステータスコードが OpenAPI の responses に宣言されていれば成功（Respect と同じ。宣言がなければ 2xx）
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
+- ワークフローに `x-cookie-jar: true`（hornet の拡張）があると、応答の Cookie をリダイレクト先と後のステップへ引き継ぎます。呼び出したワークフローとも共有します。付けなければ Cookie は引き継ぎません（Respect と同じ）
+- outputs の Selector は jsonpath と、属性を取り出す xpath（`//input[@name='csrf']/@value` の形。HTML にも使えます）に対応。xpath が何にも一致しなければステップは失敗します
 - 終了コードは 0 = すべて成功、1 = 失敗あり、2 = ファイルやソースが使えない
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）。HAR 出力はこれから
