@@ -4,6 +4,8 @@
 //! its inputs, the outputs of earlier steps and the current request and
 //! response. The executor fills it in; criteria and outputs read from it.
 
+use std::sync::OnceLock;
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +23,32 @@ pub struct MessageData {
     pub path: IndexMap<String, String>,
     /// JSON bodies are parsed; other bodies are kept as a string.
     pub body: Option<Value>,
+    /// A received body, parsed only when an expression reads it.
+    #[serde(skip)]
+    pub(crate) received: Option<ReceivedBody>,
+}
+
+/// The text of a body and, once it was needed, its value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReceivedBody {
+    text: String,
+    value: OnceLock<Value>,
+}
+
+impl ReceivedBody {
+    /// `None` for an empty body.
+    pub(crate) fn new(text: String) -> Option<Self> {
+        (!text.is_empty()).then(|| ReceivedBody {
+            text,
+            value: OnceLock::new(),
+        })
+    }
+
+    fn value(&self) -> &Value {
+        self.value.get_or_init(|| {
+            serde_json::from_str(&self.text).unwrap_or_else(|_| Value::String(self.text.clone()))
+        })
+    }
 }
 
 impl MessageData {
@@ -29,6 +57,12 @@ impl MessageData {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    fn body(&self) -> Option<&Value> {
+        self.body
+            .as_ref()
+            .or_else(|| self.received.as_ref().map(ReceivedBody::value))
     }
 }
 
@@ -169,7 +203,7 @@ fn source(m: &MessageData, s: &Source) -> Option<Value> {
         Source::Query(n) => m.query.get(n).map(|v| Value::String(v.clone())),
         Source::Path(n) => m.path.get(n).map(|v| Value::String(v.clone())),
         Source::Body(p) | Source::Payload(p) => {
-            let body = m.body.as_ref()?;
+            let body = m.body()?;
             match p {
                 Some(p) => p.resolve(body).cloned(),
                 None => Some(body.clone()),
@@ -301,6 +335,25 @@ mod tests {
         assert_eq!(e("$inputs.id.deeper"), None);
         assert_eq!(rt.render("{$inputs.user}").unwrap(), r#"{"name":"ann"}"#);
         assert!(matches!(rt.render("{$nope.x}"), Err(EvalError::Syntax(_))));
+    }
+
+    #[test]
+    fn parses_received_bodies_on_use() {
+        let read = |text: &str, e: &str| {
+            let rt = Runtime {
+                response: Some(MessageData {
+                    received: ReceivedBody::new(text.into()),
+                    ..MessageData::default()
+                }),
+                ..Runtime::default()
+            };
+            rt.evaluate(&expr::parse(e).unwrap())
+        };
+        assert_eq!(read(r#"{"id": 7}"#, "$response.body#/id"), Some(json!(7)));
+        assert_eq!(read("null", "$response.body"), Some(Value::Null));
+        assert_eq!(read("<p>", "$response.body"), Some(json!("<p>")));
+        assert_eq!(read("<p>", "$response.body#/id"), None);
+        assert_eq!(read("", "$response.body"), None);
     }
 
     #[test]
