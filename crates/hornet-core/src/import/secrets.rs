@@ -59,6 +59,8 @@ pub(crate) fn secret_name(name: &str) -> bool {
         "credential",
         "session",
         "signature",
+        "csrf",
+        "xsrf",
         "otp",
         "jwt",
     ]
@@ -270,6 +272,8 @@ mod tests {
             "jwt",
             "password",
             "confirm_password",
+            "_csrf",
+            "X-XSRF-TOKEN",
         ] {
             assert!(secret_name(name), "{name}");
         }

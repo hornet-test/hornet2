@@ -53,7 +53,8 @@ live in `captures/`). Optional fields are `origins`, `openapi` (relative to
 count, `dependencies` as `{consumer, producer, output}`, the ordered `inputs`,
 and `forbidden` strings that must not appear in any output (Arazzo, generated
 OpenAPI, warnings). Optional checks are `warnings_contain`, `skipped` reason
-counts and `steps`. The test reports dependency precision and recall over the
+counts, `steps` and `cookieJar` (the workflow declares `x-cookie-jar: true`;
+false when left out). The test reports dependency precision and recall over the
 whole set and fails unless every case matches exactly, `validate` reports zero
 findings and the output is deterministic:
 `cargo test -p hornet-core --test import`.

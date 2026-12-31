@@ -1,0 +1,15 @@
+# The same session exported without cookies, as browsers do by default.
+har: captures/browser-session-no-cookies.har
+expect:
+  steps: 5
+  dependencies:
+    - {consumer: post-login, producer: get-root, output: csrf}
+    - {consumer: post-api-orders, producer: post-login, output: csrf-token}
+    - {consumer: post-api-avatar, producer: post-login, output: csrf-token}
+    - {consumer: get-api-orders-order-id, producer: post-login, output: csrf-token}
+    - {consumer: get-api-orders-order-id, producer: post-api-orders, output: id}
+  inputs: [password]
+  warnings_contain: [no cookies]
+  cookieJar: true
+  forbidden: [LoginPageCsrf0001, ShopPageCsrf0002, LoginPassword0003, AnonSession0001, UserSession0002]
+  skipped: {redirect: 2, static: 2}

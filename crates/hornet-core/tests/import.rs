@@ -37,6 +37,9 @@ mod import_cases {
         #[serde(default, rename = "warnings_contain")]
         warnings: Vec<String>,
         skipped: Option<IndexMap<String, usize>>,
+        /// Whether the workflow must declare `x-cookie-jar: true`.
+        #[serde(default)]
+        cookie_jar: bool,
     }
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
     struct DepExpect {
@@ -136,6 +139,12 @@ mod import_cases {
                     .any(|(a, b)| a.file_name != b.file_name || a.document != b.document)
             {
                 failures.push(format!("{label}: output is not deterministic"));
+            }
+            let jar = r.arazzo.workflows[0]
+                .extensions
+                .contains_key("x-cookie-jar");
+            if jar != case.expect.cookie_jar {
+                failures.push(format!("{label}: x-cookie-jar is {jar}"));
             }
             if r.arazzo.arazzo != "1.1.0" {
                 failures.push(format!("{label}: version {}", r.arazzo.arazzo));

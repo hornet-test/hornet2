@@ -44,10 +44,22 @@ pub(crate) struct RawStep {
     pub body: BodyKind,
     pub status: u16,
     pub resp_headers: Vec<(String, String)>,
-    pub set_cookies: Vec<String>,
+    /// Name and value of every cookie set by the response or by a redirect
+    /// that led to it.
+    pub set_cookies: Vec<(String, String)>,
+    /// Fields of an HTML response that later requests may send back.
+    pub page_fields: Vec<PageField>,
     pub resp_content_type: Option<String>,
     pub resp_body: RespBody,
     pub unmatched_redirect: bool,
+}
+
+/// A hidden form field or `<meta>` value, and the XPath that reads it.
+#[derive(Clone)]
+pub(crate) struct PageField {
+    pub name: String,
+    pub value: String,
+    pub xpath: String,
 }
 
 #[derive(Clone)]
@@ -230,7 +242,15 @@ fn parse_request_body(
     header_ct: Option<&str>,
 ) -> (BodyKind, Option<String>) {
     let Some(post) = post else {
-        return (BodyKind::None, None);
+        // Browsers leave out bodies they no longer hold, uploads above all.
+        let body = match header_ct.map(str::trim) {
+            Some(ct) if !ct.is_empty() => BodyKind::Omitted(format!(
+                "request body (`{}`) is missing from the capture",
+                base_mime(ct)
+            )),
+            _ => BodyKind::None,
+        };
+        return (body, None);
     };
     let raw_mime = {
         let declared = post.mime_type.trim();
@@ -340,20 +360,7 @@ fn parse_request_body(
 fn parse_response_body(
     content: Option<&HarContent>,
     headers: &[(String, String)],
-) -> (RespBody, Option<String>, Vec<String>) {
-    let mut set_cookies = Vec::new();
-    for (k, v) in headers {
-        if k.eq_ignore_ascii_case("set-cookie")
-            && let Some(value) = v
-                .split(';')
-                .next()
-                .and_then(|p| p.split_once('='))
-                .map(|(_, v)| v.trim())
-            && !value.is_empty()
-        {
-            set_cookies.push(value.to_string());
-        }
-    }
+) -> (RespBody, Option<String>) {
     let mime = {
         let m = content.map(|c| base_mime(&c.mime_type)).unwrap_or_default();
         if m.is_empty() {
@@ -364,14 +371,10 @@ fn parse_response_body(
     };
     let text = content.and_then(HarContent::text).unwrap_or_default();
     if text.is_empty() {
-        return (
-            RespBody::None,
-            (!mime.is_empty()).then_some(mime),
-            set_cookies,
-        );
+        return (RespBody::None, (!mime.is_empty()).then_some(mime));
     }
     if binary_mime(&mime) {
-        return (RespBody::Binary, Some(mime), set_cookies);
+        return (RespBody::Binary, Some(mime));
     }
     let json_like = mime.contains("json") || mime.ends_with("+json");
     if (json_like
@@ -386,11 +389,10 @@ fn parse_response_body(
             } else {
                 mime
             }),
-            set_cookies,
         );
     }
     if !textual_mime(&mime) {
-        return (RespBody::Binary, Some(mime), set_cookies);
+        return (RespBody::Binary, Some(mime));
     }
     (
         RespBody::Text(text),
@@ -399,8 +401,101 @@ fn parse_response_body(
         } else {
             mime
         }),
-        set_cookies,
     )
+}
+
+/// Cookies set by one response. HAR writers may join several `Set-Cookie`
+/// headers with newlines.
+fn set_cookies(headers: &[(String, String)]) -> impl Iterator<Item = (String, String)> {
+    headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        .flat_map(|(_, v)| v.lines())
+        .filter_map(|line| line.split(';').next()?.split_once('='))
+        .map(|(k, v)| (k.trim().into(), v.trim().trim_matches('"').to_string()))
+        .filter(|(_, v)| !v.is_empty())
+}
+
+fn page_fields(html: &str) -> Vec<PageField> {
+    let (mut out, mut seen) = (Vec::new(), HashMap::new());
+    for tag in crate::html::tags(html) {
+        let attr = match tag.name.as_str() {
+            "input" => "value",
+            "meta" => "content",
+            _ => continue,
+        };
+        let (Some(name), Some(value)) = (tag.attr("name"), tag.attr(attr)) else {
+            continue;
+        };
+        let nth = seen.entry((attr, name.to_string())).or_insert(0);
+        *nth += 1;
+        let hidden = attr == "content"
+            || tag
+                .attr("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
+        if hidden && !value.is_empty() && !name.contains(['\'', '{', '}']) {
+            out.push(PageField {
+                name: name.into(),
+                value: value.into(),
+                xpath: format!("(//{}[@name='{name}']/@{attr})[{nth}]", tag.name),
+            });
+        }
+    }
+    out
+}
+
+/// Every string a request sends that an earlier page may have provided.
+fn sent_values(step: &RawStep) -> Vec<String> {
+    let mut out: Vec<String> = step.decoded_segments.clone();
+    out.extend(
+        step.query
+            .iter()
+            .chain(&step.headers)
+            .map(|(_, v)| v.clone()),
+    );
+    match &step.body {
+        BodyKind::Form(pairs) => out.extend(pairs.iter().map(|(_, v)| v.clone())),
+        BodyKind::Json(v) => {
+            let mut leaves = Vec::new();
+            super::infer::collect_leaves(v, "body", &mut leaves);
+            out.extend(leaves.into_iter().map(|l| l.value));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Pages are noise unless the flow depends on them: keeps a page only when it
+/// is the first to provide a cookie or a hidden field that a kept later
+/// request sends.
+fn drop_unused_pages(
+    steps: Vec<(RawStep, bool)>,
+    skipped: &mut IndexMap<String, usize>,
+) -> Vec<RawStep> {
+    let (mut cookie_from, mut field_from) = (HashMap::new(), HashMap::new());
+    for (i, (step, _)) in steps.iter().enumerate() {
+        for cookie in &step.set_cookies {
+            cookie_from.entry(cookie.clone()).or_insert(i);
+        }
+        for f in &step.page_fields {
+            if super::infer::links_without_name(&f.value) {
+                field_from.entry(f.value.clone()).or_insert(i);
+            }
+        }
+    }
+    let mut needed: HashSet<usize> = HashSet::new();
+    let mut out = Vec::new();
+    for (i, (step, page)) in steps.into_iter().enumerate().rev() {
+        if page && !needed.contains(&i) {
+            bump(skipped, "static");
+            continue;
+        }
+        needed.extend(step.cookies.iter().filter_map(|c| cookie_from.get(c)));
+        needed.extend(sent_values(&step).iter().filter_map(|v| field_from.get(v)));
+        out.push(step);
+    }
+    out.reverse();
+    out
 }
 
 fn same_url(a: &Url, b: &Url) -> bool {
@@ -466,6 +561,7 @@ pub(crate) fn build_raw_steps(
         }
         let start = &entries[i];
         let (mut cur, mut redirects, mut unmatched) = (i, 0, false);
+        let mut cookies_set: Vec<_> = set_cookies(&start.resp_headers).collect();
         while matches!(entries[cur].status, 301 | 302 | 303 | 307 | 308) {
             let Some(loc) = entries[cur].redirect.clone() else {
                 break;
@@ -486,6 +582,7 @@ pub(crate) fn build_raw_steps(
                 used[next] = true;
                 redirects += 1;
                 cur = next;
+                cookies_set.extend(set_cookies(&entries[cur].resp_headers));
             } else {
                 unmatched = true;
                 break;
@@ -516,8 +613,12 @@ pub(crate) fn build_raw_steps(
         // login that lands on an HTML page is still part of the flow. The
         // file-extension rule only applies when the response has no MIME
         // type to judge by.
+        // Pages are decided on later, by `drop_unused_pages`.
         let navigation = matches!(start.method.as_str(), "GET" | "HEAD");
+        let html = matches!(resp_mime.as_str(), "text/html" | "application/xhtml+xml");
+        let page = start.method == "GET" && html;
         if navigation
+            && !page
             && (static_mime(&resp_mime) || (resp_mime.is_empty() && static_ext(fin.url.path())))
         {
             bump(skipped, "static");
@@ -564,8 +665,12 @@ pub(crate) fn build_raw_steps(
         }
         let (body, content_type) =
             parse_request_body(start.post.as_ref(), header(&start.headers, "content-type"));
-        let (mut resp_body, mut resp_content_type, set_cookies) =
+        let (mut resp_body, mut resp_content_type) =
             parse_response_body(fin.resp_content.as_ref(), &fin.resp_headers);
+        let page_fields = match &resp_body {
+            RespBody::Text(text) if html => page_fields(text),
+            _ => Vec::new(),
+        };
         let status = if fin.status == 304 {
             // Replaying the request now is unconditional; expect a normal
             // response and do not guess at its body.
@@ -575,7 +680,7 @@ pub(crate) fn build_raw_steps(
         } else {
             fin.status
         };
-        out.push(RawStep {
+        let step = RawStep {
             method: start.method.clone(),
             origin,
             raw_segments,
@@ -587,13 +692,15 @@ pub(crate) fn build_raw_steps(
             body,
             status,
             resp_headers: fin.resp_headers.clone(),
-            set_cookies,
+            set_cookies: cookies_set,
+            page_fields,
             resp_content_type,
             resp_body,
             unmatched_redirect: unmatched,
-        });
+        };
+        out.push((step, page));
     }
-    out
+    drop_unused_pages(out, skipped)
 }
 
 /// Counts repeated query names and keeps their first-appearance order.
