@@ -1,0 +1,17 @@
+# IoT: device names chosen by people, readings full of plain numbers.
+- send: GET /gateways
+  receive: {gateways: [{gatewayId: gw7, site: osaka, devices: 3}]}
+- send: "GET /gateways/${0#/gateways/0/gatewayId}/devices"
+  receive: [{name: boiler, serial: SN00417, channel: 3}, {name: pump, serial: SN00418, channel: 7}]
+- send: "GET /devices/${1#/1/serial}/readings?from=100&to=300"
+  receive: {readings: [{t: 100, v: 7}, {t: 200, v: 300}], unit: kPa, max: 300}
+- send: "POST /devices/${1#/1/serial}/commands"
+  json: {action: set, target: 300, channel: 7, timeout: 100}
+  status: 202
+  receive: {command: {id: 7, state: sent}}
+- send: "GET /devices/${1#/1/serial}/commands/${3#/command/id}"
+  receive: {command: {id: 7, state: acked}}
+- send: POST /alerts
+  json: {device: "${1#/1/serial}", above: 300, emails: [ops@example.com]}
+  status: 201
+  receive: {alertId: 200}

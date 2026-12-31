@@ -1,0 +1,13 @@
+# Two ways to page: an opaque cursor and the last id.
+- send: GET /v2/events?limit=50
+  receive: {data: [{id: evt_01HZX3A9, type: login}, {id: evt_01HZX3B7, type: logout}], next_cursor: b3Zlci0xMjM0NQ, has_more: true}
+- send: "GET /v2/events?limit=50&cursor=${0#/next_cursor}"
+  receive: {data: [{id: evt_01HZX3C2, type: login}], next_cursor: null, has_more: false}
+- send: GET /v2/invoices?limit=2
+  receive: {data: [{id: 881201, total: 50}, {id: 881202, total: 70}], has_more: true}
+- send: "GET /v2/invoices?limit=2&starting_after=${2#/data/1/id}"
+  receive: {data: [{id: 881203, total: 50}], has_more: false}
+- send: "GET /v2/events/${0#/data/1/id}"
+  receive: {id: evt_01HZX3B7, type: logout, actor: {id: usr_77ab01, kind: user}}
+- send: "GET /v2/users/${4#/actor/id}"
+  receive: {id: usr_77ab01, name: Kim}

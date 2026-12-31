@@ -1,11 +1,13 @@
 mod import;
 mod junit;
 mod load;
+mod record;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
 use hornet_core::{
     ArazzoDocument, Diagnostic, RunOptions, Sources, WorkflowReport, has_errors, load_file,
@@ -40,6 +42,11 @@ enum Command {
         #[command(subcommand)]
         command: ImportCommand,
     },
+    /// Record traffic through a local proxy and turn it into a workflow.
+    ///
+    /// Point the client at the address `record` listens on; requests are
+    /// passed on to the target. Ctrl-C stops recording and writes the files.
+    Record(record::Args),
     /// Run workflows against the APIs their source descriptions describe.
     Run {
         /// Arazzo file (YAML or JSON).
@@ -60,6 +67,10 @@ enum Command {
         /// Also write the JUnit XML report to this file.
         #[arg(long, value_name = "FILE")]
         junit: Option<PathBuf>,
+        /// Also write every request and response to this HAR file, with
+        /// credentials masked.
+        #[arg(long, value_name = "FILE")]
+        har: Option<PathBuf>,
     },
     /// Experimental: run one workflow repeatedly to put load on an API.
     Load(load::LoadArgs),
@@ -135,13 +146,16 @@ fn main() -> ExitCode {
                 force,
             } => import::run(
                 &file,
-                &output,
-                openapi.as_deref(),
-                origin,
-                workflow_id,
-                force,
+                &import::Options {
+                    output: &output,
+                    openapi: openapi.as_deref(),
+                    origins: origin,
+                    workflow_id,
+                    force,
+                },
             ),
         },
+        Command::Record(args) => record::run(args),
         Command::Run {
             file,
             workflows,
@@ -149,6 +163,7 @@ fn main() -> ExitCode {
             base_url,
             format,
             junit,
+            har,
         } => {
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
@@ -157,7 +172,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit))
+            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit, har))
         }
     }
 }
@@ -169,11 +184,13 @@ async fn run(
     base_url: Option<String>,
     format: RunFormat,
     junit_file: Option<PathBuf>,
+    har_file: Option<PathBuf>,
 ) -> ExitCode {
     let opts = RunOptions {
         base_url,
         client: reqwest::Client::new(),
         no_proxy: false,
+        exchanges: har_file.is_some().then(Default::default),
     };
     let (doc, sources) = match open(file, &opts.client).await {
         Ok(o) => o,
@@ -216,6 +233,13 @@ async fn run(
             path.display()
         );
         return ExitCode::from(2);
+    }
+    if let (Some(path), Some(all)) = (har_file, &opts.exchanges) {
+        let har = to_har(&all.lock().unwrap_or_else(|p| p.into_inner()));
+        if let Err(e) = std::fs::write(&path, format!("{har:#}\n")) {
+            eprintln!("{}: error: failed to write HAR: {e}", path.display());
+            return ExitCode::from(2);
+        }
     }
     if reports.iter().all(|r| r.passed) {
         ExitCode::SUCCESS

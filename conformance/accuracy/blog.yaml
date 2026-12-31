@@ -1,0 +1,19 @@
+# A blog API shaped like RealWorld (Conduit): objects wrapped in their name.
+- send: POST /api/users/login
+  json: {user: {email: jake@example.com, password: jakejake-11}}
+  receive: {user: {email: jake@example.com, username: jake, token: eyJhbGciOiJIUzI1NiJ9.e30.abc123}}
+- send: GET /api/articles?limit=10
+  headers: {Authorization: "Token ${0#/user/token}"}
+  receive: {articles: [{slug: hello-world, title: Hello, author: {username: anna}}, {slug: second-post, title: Second, author: {username: ben}}], articlesCount: 2}
+- send: "GET /api/articles/${1#/articles/0/slug}"
+  receive: {article: {slug: hello-world, title: Hello, favoritesCount: 0}}
+- send: "POST /api/articles/${1#/articles/0/slug|2#/article/slug}/comments"
+  headers: {Authorization: "Token ${0#/user/token}"}
+  json: {comment: {body: Nice}}
+  receive: {comment: {id: 9, body: Nice, author: {username: jake}}}
+- send: "DELETE /api/articles/${1#/articles/0/slug|2#/article/slug}/comments/${3#/comment/id}"
+  headers: {Authorization: "Token ${0#/user/token}"}
+  status: 204
+- send: "POST /api/profiles/${1#/articles/0/author/username}/follow"
+  headers: {Authorization: "Token ${0#/user/token}"}
+  receive: {profile: {username: anna, following: true}}

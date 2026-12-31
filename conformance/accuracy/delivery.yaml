@@ -1,0 +1,18 @@
+# Food delivery: a quote is accepted, the client polls, then rates.
+- send: GET /restaurants/near?lat=35.6812&lng=139.7671
+  receive: {results: [{restaurant: {id: 700, slug: soba-ya}, eta: 25}, {restaurant: {id: 701, slug: pizza-9}, eta: 40}]}
+- send: "GET /restaurants/${0#/results/1/restaurant/id}/menu"
+  receive: {sections: [{title: Pizza, dishes: [{dishId: 40, price: 1500}, {dishId: 41, price: 1800}]}]}
+- send: POST /quotes
+  json: {restaurantId: "${0#/results/1/restaurant/id}", lines: [{dishId: "${1#/sections/0/dishes/1/dishId}", qty: 2}], tip: 40}
+  status: 201
+  receive: {quoteToken: qt.88ab12, fee: 300, total: 3900}
+- send: POST /orders
+  json: {quote: "${2#/quoteToken}", payment: card}
+  status: 201
+  receive: {order: {id: 52001, courier: null, state: placed}}
+- send: "GET /orders/${3#/order/id}"
+  receive: {order: {id: 52001, courier: {id: 25, name: Rui}, state: delivered}}
+- send: "POST /couriers/${4#/order/courier/id}/ratings"
+  json: {orderId: "${3#/order/id|4#/order/id}", stars: 5}
+  status: 201

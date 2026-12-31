@@ -1,0 +1,17 @@
+# School admin with small ids and values that look alike across resources.
+- send: GET /classes?grade=3
+  receive: [{id: 3, name: 3A, teacherId: 21, size: 30}, {id: 4, name: 3B, teacherId: 22, size: 28}]
+- send: "GET /classes/${0#/1/id}/students"
+  receive: {students: [{id: 30, name: Aki, grade: 3}, {id: 31, name: Ben, grade: 3}], total: 2}
+- send: "GET /teachers/${0#/1/teacherId}"
+  receive: {id: 22, name: Ito, rooms: [3, 4]}
+- send: POST /attendance
+  json: {classId: "${0#/1/id}", studentId: "${1#/students/1/id}", present: 1, period: 3}
+  status: 201
+  receive: {id: 9001, classId: 4}
+- send: "DELETE /attendance/${3#/id}"
+  status: 204
+- send: POST /messages
+  json: {to: "${2#/id|0#/1/teacherId}", body: Hello, priority: 3}
+  status: 201
+  receive: {messageId: 12}

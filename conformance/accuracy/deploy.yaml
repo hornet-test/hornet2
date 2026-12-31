@@ -1,0 +1,17 @@
+# CI/CD: named projects, commit hashes, numbered builds, polling.
+- send: GET /api/projects
+  receive: {projects: [{key: WEB, name: website, default_branch: main}, {key: API, name: backend, default_branch: main}]}
+- send: "GET /api/projects/${0#/projects/1/key}/commits?branch=main"
+  receive: {commits: [{sha: 4be1c0ffee9d, author: ann}, {sha: 77aa01bd2210, author: bob}]}
+- send: "POST /api/projects/${0#/projects/1/key}/builds"
+  json: {commit: "${1#/commits/0/sha}", clean: true}
+  status: 202
+  receive: {build: {number: 318, state: queued}, queue: {position: 2}}
+- send: "GET /api/projects/${0#/projects/1/key}/builds/${2#/build/number}"
+  receive: {build: {number: 318, state: passed, artifact: {digest: "sha256:0f3a77"}}}
+- send: POST /api/deployments
+  json: {project: "${0#/projects/1/key}", build: "${2#/build/number|3#/build/number}", environment: staging, replicas: 2}
+  status: 201
+  receive: {deployment: {uuid: 1f0c8e0e-2f6b-4d0f-8a55-0d8f6e2b9c10, state: running}}
+- send: "GET /api/deployments/${4#/deployment/uuid}"
+  receive: {deployment: {uuid: 1f0c8e0e-2f6b-4d0f-8a55-0d8f6e2b9c10, state: done}}

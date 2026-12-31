@@ -1,5 +1,31 @@
 # 変更履歴
 
+## 0.3.0
+
+実際の通信から Arazzo を作る機能を揃えたリリースです。
+
+### 追加
+
+- `hornet record`: 記録プロキシを通した通信から Arazzo・OpenAPI・HAR を作ります。ブラウザを通らないアプリや既存のテストの通信も記録できます
+- `hornet run --har FILE`: 実行した通信を HAR に書き出します。認証情報は伏せます
+- `hornet run`: OpenAPI 3.2 の `query`（QUERY メソッド）の操作を実行できます。`import har` は QUERY を含むとき OpenAPI 3.2.0 で書き出します
+
+### 改善
+
+- `hornet import har`: つなげる値が増えました
+  - 一覧の ID（`items[0].id` から `productId`）、`data` などに包まれた応答、JSON:API
+  - `number`・`slug`・`key` で指す URL、楽観ロックの `version`、本文で番号を指す issue
+  - `bookingid` のような小文字だけの ID、`entry_ids` や `keys` にまとめて送る ID
+- `hornet import har`: 誤ったつなぎを減らしました。無関係な長い数値や日時はつながず、`number` と `id` が同じ値のときは、URL に `number` を使います
+- `hornet run`: 応答の本文を必要なところだけ読むようにし、大きな JSON の応答を速く処理します
+
+### 既知の制限
+
+- 取り込んだファイルには、つなげなかった ID が固定値のまま残ることがあります。書き込みのある環境で実行する前に確かめてください
+- `memos/abc` のように URL の 2 区切りにまたがる名前はつなげません
+- `hornet record` は WebSocket を記録しません。ファイルのアップロード（multipart）は取り込めません
+- 負荷試験（`hornet load`）と応答のスキーマ検査はまだありません
+
 ## 0.2.0
 
 Arazzo ワークフローを CI で実行する Rust 製の単一バイナリとして作り直した最初のリリースです。

@@ -225,6 +225,7 @@ pub async fn run_load(
             base_url: opts.base_url.clone(),
             client: builder.build().map_err(|e| e.to_string())?,
             no_proxy: opts.no_proxy,
+            exchanges: None,
         });
     }
 

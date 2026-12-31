@@ -4,6 +4,7 @@
 pub mod criteria;
 pub(crate) mod encoding;
 pub mod expr;
+pub mod har;
 pub(crate) mod html;
 pub mod import;
 pub mod load;
@@ -11,6 +12,7 @@ pub mod loader;
 pub mod model;
 pub mod openapi;
 pub mod pointer;
+pub mod record;
 mod refs;
 pub mod respect;
 pub mod run;

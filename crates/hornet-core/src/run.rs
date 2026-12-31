@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use indexmap::IndexMap;
 use reqwest::Url;
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
 use crate::encoding::{decode_cookie, encode_form_component, encode_path_segment};
+use crate::har::{self, Exchange, ResponseData};
 use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
@@ -36,6 +37,8 @@ pub struct RunOptions {
     pub client: reqwest::Client,
     /// Ignore proxy settings in the clients made for `x-cookie-jar` workflows.
     pub no_proxy: bool,
+    /// Collects every request sent, in order, for a HAR file.
+    pub exchanges: Option<Arc<Mutex<Vec<Exchange>>>>,
 }
 
 /// The client and cookies of one browser-like session (`x-cookie-jar`).
@@ -691,30 +694,43 @@ async fn run_step(
         }
         req = req.header(k, v);
     }
+    let sent_body = opts.exchanges.as_ref().and(body.clone());
     if let Some(b) = body {
         req = req.body(b);
     }
     if let Some(ms) = step.timeout {
         req = req.timeout(Duration::from_millis(ms));
     }
+    let mut exchange = opts.exchanges.is_some().then(|| {
+        let mut headers: Vec<(String, String)> = request.headers.clone().into_iter().collect();
+        if let Some(cookies) = session.and_then(|s| s.jar.cookies(&url)) {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+            let cookies = String::from_utf8_lossy(cookies.as_bytes()).into();
+            headers.push(("Cookie".into(), cookies));
+        }
+        Exchange {
+            started: SystemTime::now(),
+            elapsed: Duration::ZERO,
+            method: rt.method.clone().unwrap_or_default(),
+            url: url.clone(),
+            request_headers: headers,
+            request_body: sent_body.unwrap_or_default().into(),
+            response: None,
+            secrets,
+            comment: Some(format!("{}: {}", workflow.workflow_id, step.step_id)),
+        }
+    });
+    let started = Instant::now();
     rt.request = Some(request);
-
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {}", e.without_url()))?;
-    let status = resp.status().as_u16();
-    let mut response = MessageData::default();
-    for (k, v) in resp.headers() {
-        response
-            .headers
-            .insert(k.to_string(), String::from_utf8_lossy(v.as_bytes()).into());
+    let result = receive(req, exchange.as_mut()).await;
+    if let (Some(all), Some(mut e)) = (&opts.exchanges, exchange) {
+        e.elapsed = started.elapsed();
+        if let (Err(why), Some(comment)) = (&result, &mut e.comment) {
+            *comment += &format!(" ({why})");
+        }
+        all.lock().unwrap_or_else(|p| p.into_inner()).push(e);
     }
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("reading response: {}", e.without_url()))?;
-    response.received = ReceivedBody::new(text);
+    let (status, response) = result?;
     sr.status_code = Some(status);
     rt.status_code = Some(status);
     rt.response = Some(response);
@@ -726,6 +742,55 @@ async fn run_step(
         criteria::evaluate_all(&step.success_criteria, rt)
     };
     step_outputs(step, rt, sr)
+}
+
+/// Sends a request and reads its response, noting it in `exchange`.
+async fn receive(
+    req: reqwest::RequestBuilder,
+    exchange: Option<&mut Exchange>,
+) -> Result<(u16, MessageData), String> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {}", e.without_url()))?;
+    let status = resp.status().as_u16();
+    let mut response = MessageData::default();
+    let mut headers = Vec::new();
+    for (k, v) in resp.headers() {
+        let value = String::from_utf8_lossy(v.as_bytes());
+        if exchange.is_some() {
+            headers.push((k.to_string(), value.to_string()));
+        }
+        response.headers.insert(k.to_string(), value.into());
+    }
+    let failed = |e: reqwest::Error| format!("reading response: {}", e.without_url());
+    let http_version = format!("{:?}", resp.version());
+    let final_url = resp.url().clone();
+    let binary = response.header("content-type").is_some_and(har::is_binary);
+    let (text, bytes) = if exchange.is_some() && binary {
+        let bytes = resp.bytes().await.map_err(failed)?.to_vec();
+        (String::from_utf8_lossy(&bytes).into_owned(), bytes)
+    } else {
+        let text = resp.text().await.map_err(failed)?;
+        let bytes = exchange.as_ref().map(|_| text.clone().into_bytes());
+        (text, bytes.unwrap_or_default())
+    };
+    response.received = ReceivedBody::new(text);
+    if let Some(e) = exchange {
+        if final_url != e.url {
+            let mut to = final_url;
+            to.set_query(None);
+            let comment = e.comment.get_or_insert_default();
+            *comment += &format!(" (response after redirects, from {to})");
+        }
+        e.response = Some(ResponseData {
+            status,
+            http_version,
+            headers,
+            body: bytes,
+        });
+    }
+    Ok((status, response))
 }
 
 /// Without successCriteria a step passes when the status code is one the
@@ -952,6 +1017,7 @@ mod tests {
             base_url,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             no_proxy: true,
+            exchanges: None,
         };
         run_workflow(&doc, &sources, "w", json!({}), &opts).await
     }

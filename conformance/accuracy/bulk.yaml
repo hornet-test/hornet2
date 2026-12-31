@@ -1,0 +1,18 @@
+# Bulk requests: lists of ids under `entry_ids`, `ids` and `keys`.
+- send: GET /feeds/8/entries
+  receive: {entries: [{id: 31, title: One, votes: 5}, {id: 32, title: Two, votes: 31}, {id: 33, title: Three, votes: 9}]}
+- send: PUT /entries
+  json: {entry_ids: ["${0#/entries/2/id}", "${0#/entries/0/id}"], status: read}
+  status: 204
+- send: POST /items/articles
+  json: {title: Bread}
+  receive: {data: {id: 12, title: Bread}}
+- send: PATCH /items/articles
+  json: {keys: ["${2#/data/id}"], data: {featured: 12}}
+  receive: {data: [{id: 12, featured: 12}]}
+- send: POST /articles/archive
+  json: {article_ids: ["${2#/data/id}"], page_ids: [12], sizes: [31]}
+  status: 204
+- send: POST /entries/delete
+  json: {ids: ["${0#/entries/1/id}"]}
+  status: 204

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/hornet-core", "crates/hornet-cli"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/hornet-test/hornet2"
@@ -13,6 +13,9 @@ rust-version = "1.88"
 hornet-core = { path = "crates/hornet-core" }
 clap = { version = "4.6", features = ["derive"] }
 hdrhistogram = { version = "7.5", default-features = false }
+http-body-util = "0.1"
+hyper = { version = "1.13", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["server-graceful", "tokio"] }
 indexmap = { version = "2.15", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy", "charset", "cookies"] }
 regex = "1.13"
@@ -20,7 +23,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 serde_json_path = "0.7"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.54", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 thiserror = "2.0"
 
 [workspace.lints.rust]

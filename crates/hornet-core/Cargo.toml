@@ -9,6 +9,9 @@ rust-version.workspace = true
 
 [dependencies]
 hdrhistogram.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 indexmap.workspace = true
 regex.workspace = true
 reqwest.workspace = true

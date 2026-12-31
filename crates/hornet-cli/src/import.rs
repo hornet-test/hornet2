@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hornet_core::import::{ImportOptions, OpenApiSource, import_har, parse_har};
+use hornet_core::import::{Har, ImportOptions, OpenApiSource, import_har, parse_har};
 
 fn normalize(path: &Path) -> PathBuf {
     if let Ok(canonical) = path.canonicalize() {
@@ -20,18 +20,22 @@ fn normalize(path: &Path) -> PathBuf {
     absolute
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     normalize(a) == normalize(b)
 }
 
-pub fn run(
-    file: &Path,
-    output: &Path,
-    openapi: Option<&Path>,
-    origins: Vec<String>,
-    workflow_id: Option<String>,
-    force: bool,
-) -> ExitCode {
+/// How to turn traffic into files.
+pub struct Options<'a> {
+    pub output: &'a Path,
+    pub openapi: Option<&'a Path>,
+    pub origins: Vec<String>,
+    pub workflow_id: Option<String>,
+    pub force: bool,
+}
+
+/// Imports a HAR file.
+pub fn run(file: &Path, opts: &Options) -> ExitCode {
+    let output = opts.output;
     let fail = |msg: String| {
         eprintln!("{}: error: {msg}", file.display());
         ExitCode::from(2)
@@ -42,6 +46,30 @@ pub fn run(
             output.display()
         ));
     }
+    let src = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => return fail(e.to_string()),
+    };
+    match parse_har(&src) {
+        Ok(har) => write(&har, file, opts),
+        Err(e) => fail(e.to_string()),
+    }
+}
+
+/// Writes the workflow and OpenAPI documents for `har`. `file` is where it
+/// came from, for messages; it is never overwritten.
+pub fn write(har: &Har, file: &Path, opts: &Options) -> ExitCode {
+    let Options {
+        output,
+        openapi,
+        origins,
+        workflow_id,
+        force,
+    } = opts;
+    let fail = |msg: String| {
+        eprintln!("{}: error: {msg}", file.display());
+        ExitCode::from(2)
+    };
     if let Some(openapi) = openapi
         && same_file(output, openapi)
     {
@@ -50,14 +78,6 @@ pub fn run(
             output.display()
         ));
     }
-    let src = match std::fs::read_to_string(file) {
-        Ok(s) => s,
-        Err(e) => return fail(e.to_string()),
-    };
-    let har = match parse_har(&src) {
-        Ok(h) => h,
-        Err(e) => return fail(e.to_string()),
-    };
     let openapi_source = match openapi {
         None => None,
         Some(path) => {
@@ -86,7 +106,7 @@ pub fn run(
         }
     };
     let dir = output.parent().unwrap_or(Path::new("."));
-    let protected: Vec<&Path> = std::iter::once(file).chain(openapi).collect();
+    let protected: Vec<&Path> = std::iter::once(file).chain(*openapi).collect();
     let mut stem = output_stem(output);
     let result = loop {
         let opts = ImportOptions {
@@ -95,7 +115,7 @@ pub fn run(
             openapi: openapi_source.clone(),
             output_stem: stem.clone(),
         };
-        let result = match import_har(&har, &opts) {
+        let result = match import_har(har, &opts) {
             Ok(result) => result,
             Err(error) => return fail(error.into()),
         };
@@ -217,7 +237,7 @@ fn shell_arg(s: &str) -> String {
     }
 }
 
-fn output_stem(output: &Path) -> String {
+pub fn output_stem(output: &Path) -> String {
     let name = output
         .file_name()
         .and_then(|s| s.to_str())

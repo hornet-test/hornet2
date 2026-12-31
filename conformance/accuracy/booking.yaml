@@ -1,0 +1,15 @@
+# Hotel booking: nested lists, small ids, a total that is paid as returned.
+- send: GET /hotels?city=tokyo&guests=2
+  receive: {hotels: [{id: 301, name: Bay, rooms: [{id: 12, type: twin, price: 12000}, {id: 13, type: suite, price: 30000}]}, {id: 302, name: Hill, rooms: []}]}
+- send: POST /bookings
+  json: {hotelId: "${0#/hotels/0/id}", roomId: "${0#/hotels/0/rooms/1/id}", nights: 2, guests: 2}
+  status: 201
+  receive: {bookingId: BK-20391, status: held, total: 60000, currency: JPY}
+- send: "GET /bookings/${1#/bookingId}"
+  receive: {bookingId: BK-20391, status: held, total: 60000, currency: JPY}
+- send: "POST /bookings/${1#/bookingId}/payments"
+  json: {amount: "${1#/total|2#/total}", currency: "${1#/currency|2#/currency}", method: card}
+  status: 201
+  receive: {paymentId: 77120, status: captured}
+- send: "GET /payments/${3#/paymentId}/receipt"
+  receive: {receiptNo: R-000412, amount: 60000}

@@ -11,10 +11,13 @@ git history and the `v0.1-legacy` tag; do not port it back.
 ```
 crates/hornet-core/   library: model, loader, validate, expr (runtime expressions), pointer,
                       runtime (evaluating expressions), criteria (successCriteria),
-                      load (repeated runs, prototype), import (HAR -> Arazzo/OpenAPI, dependency inference)
-crates/hornet-cli/    the `hornet` binary (clap): validate, run, load, import har
+                      import (HAR -> Arazzo/OpenAPI, dependency inference),
+                      har (writing HAR, masking), record (recording proxy),
+                      load (repeated runs)
+crates/hornet-cli/    the `hornet` binary (clap): validate, run, load, import har, record
 conformance/          spec cases shared by tests; see conformance/README.md
-                      (import/ holds labelled HAR captures)
+                      (import/ holds labelled HAR captures, accuracy/
+                      flows that measure dependency inference)
 ```
 
 ## Commands
