@@ -6,10 +6,12 @@ mod record;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
+use hornet_core::profile::parse_duration;
 use hornet_core::{
     ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, WorkflowReport, has_errors,
     load_file, run_workflow, validate,
@@ -70,6 +72,9 @@ enum Command {
         /// Schemas that declare none or set additionalProperties stay as they are.
         #[arg(long, conflicts_with = "no_schema_check")]
         no_additional_properties: bool,
+        /// Longest time to wait for a response, unless the step sets a `timeout`.
+        #[arg(long, value_parser = parse_duration, default_value = "60s")]
+        timeout: Duration,
         /// Output format.
         #[arg(long, value_enum, default_value_t = RunFormat::Text)]
         format: RunFormat,
@@ -200,15 +205,22 @@ fn main() -> ExitCode {
             base_url,
             no_schema_check,
             no_additional_properties,
+            timeout,
             format,
             junit,
             har,
         } => {
             let opts = RunOptions {
                 base_url,
-                client: reqwest::Client::new(),
+                client: match reqwest::Client::builder().timeout(timeout).build() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("failed to start: {e}");
+                        return ExitCode::from(2);
+                    }
+                },
                 no_proxy: false,
-                timeout: None,
+                timeout: Some(timeout),
                 schema_check: schema_check(!no_schema_check, no_additional_properties),
                 exchanges: har.is_some().then(Default::default),
             };

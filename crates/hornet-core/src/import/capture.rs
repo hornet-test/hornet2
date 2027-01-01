@@ -15,6 +15,7 @@ use super::har::{Har, HarContent, HarPostData};
 const STATIC_MIME: &str = "text/css text/javascript application/javascript application/x-javascript text/ecmascript application/ecmascript text/html application/xhtml+xml application/font-woff application/font-woff2 application/x-font-ttf application/x-font-opentype application/vnd.ms-fontobject";
 const STATIC_EXT: &str = "png jpg jpeg gif webp svg ico bmp avif tif tiff woff woff2 ttf otf eot css js mjs map html htm xhtml mp4 webm mp3 wav ogg m4a flac avi mov mkv wasm";
 const BINARY_MIME: &str = "application/octet-stream application/pdf application/zip application/gzip application/x-gzip application/x-tar application/x-7z-compressed application/wasm application/x-protobuf application/protobuf application/msgpack application/x-msgpack application/cbor";
+const EVENT_STREAM: &str = "text/event-stream";
 const DROP_HEADERS: &str = "host connection keep-alive proxy-authenticate proxy-authorization proxy-connection te trailer transfer-encoding upgrade content-length content-encoding accept-encoding accept-language user-agent referer origin dnt upgrade-insecure-requests cache-control pragma priority expect http2-settings cookie content-type";
 
 #[derive(Clone)]
@@ -697,6 +698,15 @@ pub(crate) fn build_raw_steps(
                 m
             }
         };
+        // An event stream lasts until the page closes, so a step would wait
+        // for its end forever. Answers to a POST may be streams that do end.
+        let asked_for = || base_mime(header(&start.headers, "accept").unwrap_or(""));
+        if start.method == "GET"
+            && (resp_mime == EVENT_STREAM || resp_mime.is_empty() && asked_for() == EVENT_STREAM)
+        {
+            bump(skipped, "event-stream");
+            continue;
+        }
         // HTML and static resources are only skipped for GET/HEAD; a form
         // login that lands on an HTML page is still part of the flow. The
         // file-extension rule only applies when the response has no MIME

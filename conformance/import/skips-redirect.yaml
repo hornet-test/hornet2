@@ -1,7 +1,7 @@
 name: skips-redirect
 har: captures/skips-redirect.har
 expect:
-  steps: 2
+  steps: 3 # the last is a POST answered with an event stream that ends
   dependencies: []
   inputs: []
   skipped:
@@ -10,3 +10,4 @@ expect:
     websocket: 1
     no-response: 1
     redirect: 1
+    event-stream: 2

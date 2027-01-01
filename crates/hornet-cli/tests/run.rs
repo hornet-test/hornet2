@@ -812,3 +812,24 @@ async fn load_reads_inputs_from_a_data_file() {
     assert_eq!(code, Some(2));
     assert!(err.contains("needs a `{}`"), "{err}");
 }
+
+#[test]
+fn run_gives_up_on_a_response_that_does_not_end() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{";
+        let _ = stream.write_all(head.as_bytes());
+        // Keeps the connection open until the client leaves.
+        let _ = stream.read(&mut [0; 4096]);
+    });
+    let file = arazzo_file("run-timeout.yaml");
+    let args = ["run", &file, "-w", "get-pet", "-i", "id=1"];
+    let (code, out, err) =
+        hornet_exit(&[&args[..], &["--base-url", &uri, "--timeout", "300ms"]].concat());
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.contains("timed out"), "{out}{err}");
+}
