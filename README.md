@@ -85,6 +85,8 @@ hornet load my-workflows.arazzo.yaml -w checkout --vus 200 --rate 100 --format j
 hornet load my-workflows.arazzo.yaml -w checkout --rate 100 --threshold 'p95<500ms' --threshold 'errors<1%'
 hornet load my-workflows.arazzo.yaml -w browse=9 -w checkout=1 --rate 100
 hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
+hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50
+hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.com'
 ```
 
 - `hornet run` と同じ処理でワークフローを繰り返し実行し、リクエスト数、失敗した反復の数、ステップごとの p50 / p95 / p99 を出します。失敗があるときは、成功した分だけの値（`passed only`）とステータスコードごとの件数も出します。`--threshold` が見るのは失敗も含む値です
@@ -93,9 +95,12 @@ hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
 - Ctrl-C か SIGTERM で止めると、そこまでの結果を出して終了コード 130 で終わります。実行中だった反復は数えません
 - 応答の前に接続が切れた GET・HEAD・OPTIONS・TRACE は 1 回だけ送り直し（`hornet run` も同じ）、その件数を出します。POST などは二重に実行されるおそれがあるので送り直さず、失敗にします
 - `--stage 時間:目標` を並べると、負荷を 0 から順に直線的に増減します。目標は VU 数（`30s:50`）か 1 秒あたりの開始数（`30s:200/s`）で、混ぜて使うことはできません。開始数のときの `--vus` は同時に動く上限です
-- `-w` を複数並べると、`ID=重み` の比率で混ぜて実行します。入力（`-i`）は共通です
+- `-w` を複数並べると、`ID=重み` の比率で混ぜて実行します。入力（`-i`、`--data`、`--unique`）は共通です
 - `--mix-from HAR` は、記録した通信に含まれる操作の数に最も近くなるように、各ワークフローの比率を決めます（`-w` で候補を絞れます）。決めた比率と、操作ごとの「記録での割合 → 計画した割合」を stderr に出します。OpenAPI にないリクエストは数えません。ワークフローのステップは 1 回ずつ実行するものとして数え、`goto` と `retry` は考えません。再現するのは比率だけで、記録した時刻や速さは再現しません
 - 応答のスキーマは照合しません。`--schema-check` を付けると `hornet run` と同じ照合をしますが、JSON の本文をすべて読むので、大きな応答では出せる負荷が大きく下がります。`--no-additional-properties` も一緒に使えます
+- `--data FILE` で、利用者ごとに違う入力を渡します。1 行目が入力名の CSV か、オブジェクトを並べた JSON 配列です。CSV の値は `-i` と同じ規則で読み、同じ名前の `-i` より優先します。行数が VU 数より少ないと警告します
+  - `--data-per iteration`（既定）は反復ごとに次の行を使い、最後まで使うと先頭へ戻ります。`vu` は VU ごとに 1 行を使い続けます。`once` は各行を 1 回だけ使い、行がなくなると試験を終えます
+- `--unique 'email=user-{}@example.com'` で、会員登録のように重複できない入力を作ります。`{}` は反復ごと、実行ごとに違う英数字になります。値は文字列です
 - 接続は VU ごとに使い回し、Cookie は反復ごとに空にします
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です。130 = 途中で止めた

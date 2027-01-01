@@ -10,7 +10,7 @@ use hornet_core::load::Latency;
 use hornet_core::mix::captured_mix;
 use hornet_core::profile::parse_duration;
 use hornet_core::{
-    ArazzoDocument, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Stage, Target,
+    ArazzoDocument, Assign, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Stage, Target,
     Threshold, run_load,
 };
 
@@ -29,6 +29,19 @@ pub struct LoadArgs {
     /// Workflow input as `name=value`, read as in `hornet run`.
     #[arg(short, long = "input", value_parser = crate::parse_input)]
     inputs: Vec<(String, String)>,
+    /// Rows of inputs, so that not every iteration acts as the same user: a
+    /// CSV file whose header names the inputs, or a JSON array of objects.
+    /// They take precedence over `--input`.
+    #[arg(long, value_name = "FILE")]
+    data: Option<PathBuf>,
+    /// Who gets a row of the data file.
+    #[arg(long, value_enum, default_value_t = DataPer::Iteration, requires = "data")]
+    data_per: DataPer,
+    /// Text input that differs in every iteration and every run, as
+    /// `name=text` where `{}` stands for the part that differs, such as
+    /// `email=user-{}@example.com` (repeatable).
+    #[arg(long, value_name = "NAME=TEXT", value_parser = parse_unique)]
+    unique: Vec<(String, String)>,
     /// Send every request to this base URL instead of the OpenAPI servers.
     #[arg(long)]
     base_url: Option<String>,
@@ -74,6 +87,24 @@ pub struct LoadArgs {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum DataPer {
+    /// Each iteration takes the next row, starting over after the last.
+    Iteration,
+    /// Each virtual user keeps one row.
+    Vu,
+    /// Each row is used once; the run ends when none is left.
+    Once,
+}
+
+fn parse_unique(s: &str) -> Result<(String, String), String> {
+    let (name, text) = crate::parse_input(s)?;
+    match text.contains("{}") {
+        true => Ok((name, text)),
+        false => Err("the text needs a `{}`, where the part that differs goes".into()),
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum LoadFormat {
     Text,
     Json,
@@ -105,6 +136,9 @@ pub fn run(args: LoadArgs) -> ExitCode {
             report.dropped_iterations
         );
     }
+    if report.data_used_up {
+        eprintln!("the run ended early: every row of the data was used");
+    }
     if report.stopped {
         ExitCode::from(130)
     } else if report.passed {
@@ -120,12 +154,23 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         Some(file) => weights_from(file, &doc, &sources, &args.workflows)?,
         None => weights(&doc, &args.workflows)?,
     };
-    let workflows = weights
+    let rows = args.data.as_deref().map(crate::data::read).transpose()?;
+    let ids: Vec<&str> = weights.iter().map(|(id, _)| id.as_str()).collect();
+    for name in crate::data::undeclared(&doc, &ids, rows.as_ref(), &args.unique) {
+        eprintln!("warning: no workflow that runs declares an input `{name}`");
+    }
+    let workflows: Vec<LoadWorkflow> = weights
         .into_iter()
-        .map(|(id, weight)| LoadWorkflow {
-            inputs: crate::coerce_inputs(&doc, &id, &args.inputs).into(),
-            id,
-            weight,
+        .map(|(id, weight)| {
+            let common = crate::coerce_inputs(&doc, &id, &args.inputs);
+            LoadWorkflow {
+                inputs: match &rows {
+                    Some(rows) => rows.inputs(&doc, &id, &common),
+                    None => vec![common.into()],
+                },
+                id,
+                weight,
+            }
         })
         .collect();
     let profile = if args.stages.is_empty() {
@@ -134,12 +179,26 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
     } else {
         Profile::stages(&args.stages)?
     };
+    let vus = profile.max_vus().unwrap_or(args.vus);
+    let rows_used = workflows.first().map_or(0, |w| w.inputs.len());
+    if rows.is_some() && !matches!(args.data_per, DataPer::Once) && rows_used < vus {
+        eprintln!(
+            "warning: {vus} virtual users share {rows_used} rows of data, \
+             so several may act as the same user at once"
+        );
+    }
     let opts = LoadOptions {
-        vus: profile.max_vus().unwrap_or(args.vus),
+        vus,
         profile,
         timeout: args.timeout,
         grace: args.grace,
         thresholds: args.thresholds,
+        assign: match args.data_per {
+            DataPer::Iteration => Assign::Iteration,
+            DataPer::Vu => Assign::Vu,
+            DataPer::Once => Assign::Once,
+        },
+        unique: args.unique,
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),

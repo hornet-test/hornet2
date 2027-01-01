@@ -23,7 +23,7 @@ mod schema;
 pub mod threshold;
 pub mod validate;
 
-pub use load::{LoadOptions, LoadReport, LoadWorkflow, run_load};
+pub use load::{Assign, LoadOptions, LoadReport, LoadWorkflow, run_load};
 
 pub use loader::{LoadError, load_file, parse_str};
 pub use model::ArazzoDocument;
