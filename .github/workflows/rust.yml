@@ -141,6 +141,7 @@ jobs:
             id=2
           base-url: http://127.0.0.1:8765
           junit: ${{ runner.temp }}/hornet-ci/junit-fail.xml
+          html: ${{ runner.temp }}/hornet-ci/fail.html
 
       - name: Assert the failing run failed
         run: |
@@ -150,4 +151,5 @@ jobs:
           fi
           junit="$RUNNER_TEMP/hornet-ci/junit-fail.xml"
           test -f "$junit"
+          grep -q '<!DOCTYPE html>' "$RUNNER_TEMP/hornet-ci/fail.html"
           grep -q 'tests="1" failures="1"' "$junit"

@@ -9,7 +9,7 @@ if [ "${1:-}" = "hash" ]; then
   sources() {
     cd "$root"
     find . -path ./target -prune -o -path ./.git -prune -o -type f \
-      \( -name Cargo.toml -o -name Cargo.lock -o -name '*.rs' \) -print |
+      \( -name Cargo.toml -o -name Cargo.lock -o -name '*.rs' -o -name '*.css' \) -print |
       LC_ALL=C sort |
       while IFS= read -r f; do
         printf '%s\n' "$f"
@@ -65,6 +65,9 @@ if [ -n "${HORNET_BASE_URL:-}" ]; then
 fi
 if [ -n "${HORNET_JUNIT:-}" ]; then
   args+=(--junit "$HORNET_JUNIT")
+fi
+if [ -n "${HORNET_HTML:-}" ]; then
+  args+=(--html "$HORNET_HTML")
 fi
 
 exec "${HORNET_BIN:-hornet}" "${args[@]}"

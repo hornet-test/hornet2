@@ -225,6 +225,8 @@ pub struct StepReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_code: Option<u16>,
     pub duration_ms: u64,
+    #[serde(skip)]
+    pub started: SystemTime,
     /// The same duration at full precision, for load statistics.
     #[serde(skip)]
     pub elapsed: Duration,
@@ -235,6 +237,9 @@ pub struct StepReport {
     /// The trace and span named in the request's `traceparent` header.
     #[serde(flatten)]
     pub span: Option<SpanContext>,
+    /// Where the request is in [`RunOptions::exchanges`].
+    #[serde(skip)]
+    pub exchange: Option<usize>,
     pub criteria: Vec<CriterionResult>,
     pub outputs: IndexMap<String, Value>,
     /// The run of the workflow a `workflowId` step calls.
@@ -503,9 +508,11 @@ impl<'a> Ctx<'a> {
             url: None,
             status_code: None,
             duration_ms: 0,
+            started: SystemTime::now(),
             elapsed: Duration::ZERO,
             resent: false,
             span: None,
+            exchange: None,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
             workflow: None,
@@ -887,7 +894,9 @@ async fn run_step(
         if let (Err(why), Some(comment)) = (&result, &mut e.comment) {
             *comment += &format!(" ({why})");
         }
-        all.lock().unwrap_or_else(|p| p.into_inner()).push(e);
+        let mut all = lock(all);
+        sr.exchange = Some(all.len());
+        all.push(e);
     }
     let (status, response) = result?;
     sr.status_code = Some(status);

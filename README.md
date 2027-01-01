@@ -43,6 +43,7 @@ hornet run my-workflows.arazzo.yaml -i username=alice -i 'tags=["a"]'
 hornet run my-workflows.arazzo.yaml -w login --base-url http://localhost:8080 --format json
 hornet run my-workflows.arazzo.yaml --format junit > report.xml
 hornet run my-workflows.arazzo.yaml --har run.har
+hornet run my-workflows.arazzo.yaml --html report.html --trace-url 'http://localhost:16686/trace/{traceId}'
 hornet import har capture.har -o petstore.arazzo.yaml
 hornet import har capture.har -o petstore.arazzo.yaml --openapi petstore.openapi.yaml --origin https://api.example.com
 hornet record --target https://api.example.com -o petstore.arazzo.yaml
@@ -78,6 +79,10 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
   - 一般的な設定では、このヘッダーの付いたリクエストをサービスが必ず記録します。`--no-traceparent` で付けないようにできます。ステップで指定した `traceparent` があれば、それをそのまま送ります
   - `hornet load` は付けません
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）
+- `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。ワークフローごとに、各ステップの開始と長さ、判定、送ったリクエストと応答を並べ、失敗の原因になったステップは開いた状態で出します。スクリプトも外部ファイルも使わないので、CI の成果物としてそのまま開けます
+  - 秘密の値は `--har` と同じ規則で伏せます。outputs も、秘密らしい名前の値は伏せます。秘密らしい名前のない個人データは残るので、渡す相手に注意してください
+  - 20,000 文字を超える本文は途中までです（全体は `--har` にあります）
+- `--trace-url 'http://localhost:16686/trace/{traceId}'` のように、トレースを見るツールのアドレスを渡すと、HTML のトレース ID がリンクになり、テキスト出力にもそのアドレスを出します。`{spanId}` も使えます
 - `--har FILE` で、送ったリクエストと応答を順に HAR 1.2 で書き出します（リトライ、ネストしたワークフロー、送信に失敗したリクエストを含む）。`Authorization`・Cookie・`x-security` の値と、秘密らしい名前のヘッダー・クエリ・ボディ項目の値は `masked-0001` のような値に置き換え、同じ値がほかの場所に現れたときも置き換えます。同じ値は同じ置き換えになるので、どの応答のトークンをどのリクエストが送ったかは追えます。秘密らしい名前のない個人データはそのまま残ります。リダイレクトは最終応答だけを記録し、`comment` に行き先を書きます
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
 
@@ -205,6 +210,7 @@ Redocly Respect での実行（2.99.0 で確認）:
 | `inputs` | | ワークフロー入力。1 行に 1 つ `name=value`（値に空白や `=` を含められます） |
 | `base-url` | | すべてのリクエストの送り先 URL |
 | `junit` | | JUnit XML の出力先 |
+| `html` | | HTML レポートの出力先 |
 
 CLI でも `hornet run my-workflows.arazzo.yaml --junit report.xml` のように
 `--junit` を指定すると、標準出力の形式（テキスト、`--format json`、

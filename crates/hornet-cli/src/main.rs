@@ -1,4 +1,5 @@
 mod data;
+mod html;
 mod import;
 mod junit;
 mod load;
@@ -13,8 +14,8 @@ use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
 use hornet_core::profile::parse_duration;
 use hornet_core::{
-    ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, WorkflowReport, has_errors,
-    load_file, run_workflow, validate,
+    ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, SpanContext, WorkflowReport,
+    has_errors, load_file, run_workflow, validate,
 };
 use serde::Serialize;
 
@@ -90,6 +91,15 @@ enum Command {
         /// credentials masked.
         #[arg(long, value_name = "FILE")]
         har: Option<PathBuf>,
+        /// Also write a report to this HTML file: a single file with every
+        /// step, request and response, with credentials masked.
+        #[arg(long, value_name = "FILE")]
+        html: Option<PathBuf>,
+        /// Address of a trace in the tool that shows your traces, such as
+        /// `http://localhost:16686/trace/{traceId}`, to link to from the
+        /// results. `{spanId}` stands for the span of the request.
+        #[arg(long, value_name = "URL")]
+        trace_url: Option<TraceUrl>,
     },
     /// Run workflows repeatedly to put load on an API.
     Load(load::LoadArgs),
@@ -128,6 +138,41 @@ fn schema_check(on: bool, strict: bool) -> SchemaCheck {
         (true, false) => SchemaCheck::On,
         (true, true) => SchemaCheck::Strict,
     }
+}
+
+/// Where traces can be seen, with `{traceId}` in place of the id.
+#[derive(Clone)]
+struct TraceUrl(String);
+
+impl std::str::FromStr for TraceUrl {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if !(s.starts_with("http://") || s.starts_with("https://")) {
+            return Err("expected an http or https URL".into());
+        }
+        match s.contains("{traceId}") {
+            true => Ok(TraceUrl(s.into())),
+            false => Err("the URL needs a `{traceId}`, where the trace id goes".into()),
+        }
+    }
+}
+
+impl TraceUrl {
+    fn of(&self, span: &SpanContext) -> String {
+        self.0
+            .replace("{traceId}", &span.trace_id.to_string())
+            .replace("{spanId}", &span.span_id.to_string())
+    }
+}
+
+/// How `run` shows its results.
+struct Output {
+    format: RunFormat,
+    junit: Option<PathBuf>,
+    har: Option<PathBuf>,
+    html: Option<PathBuf>,
+    trace_url: Option<TraceUrl>,
 }
 
 fn parse_input(s: &str) -> Result<(String, String), String> {
@@ -220,6 +265,8 @@ fn main() -> ExitCode {
             format,
             junit,
             har,
+            html,
+            trace_url,
         } => {
             let opts = RunOptions {
                 base_url,
@@ -231,8 +278,15 @@ fn main() -> ExitCode {
                 no_proxy: false,
                 timeout: Some(timeout),
                 schema_check: schema_check(!no_schema_check, no_additional_properties),
-                exchanges: har.is_some().then(Default::default),
+                exchanges: (har.is_some() || html.is_some()).then(Default::default),
                 traceparent: !no_traceparent,
+            };
+            let output = Output {
+                format,
+                junit,
+                har,
+                html,
+                trace_url,
             };
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
@@ -241,7 +295,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            runtime.block_on(run(&file, &workflows, inputs, opts, format, junit, har))
+            runtime.block_on(run(&file, &workflows, inputs, opts, output))
         }
     }
 }
@@ -251,9 +305,7 @@ async fn run(
     workflows: &[String],
     inputs: Vec<(String, String)>,
     opts: RunOptions,
-    format: RunFormat,
-    junit_file: Option<PathBuf>,
-    har_file: Option<PathBuf>,
+    output: Output,
 ) -> ExitCode {
     let (doc, sources) = match open(file, &opts.client).await {
         Ok(o) => o,
@@ -275,12 +327,12 @@ async fn run(
     for id in ids {
         let workflow_inputs = coerce_inputs(&doc, id, &inputs);
         let report = run_workflow(&doc, &sources, id, workflow_inputs.into(), &opts).await;
-        if let RunFormat::Text = format {
-            print_report(&report, "");
+        if let RunFormat::Text = output.format {
+            print_report(&report, "", output.trace_url.as_ref());
         }
         reports.push(report);
     }
-    match format {
+    match output.format {
         RunFormat::Json => match serde_json::to_string_pretty(&reports) {
             Ok(json) => println!("{json}"),
             Err(e) => eprintln!("failed to encode report: {e}"),
@@ -288,27 +340,43 @@ async fn run(
         RunFormat::Junit => print!("{}", junit::render(&reports)),
         RunFormat::Text => {}
     }
-    if let Some(path) = junit_file
-        && let Err(e) = std::fs::write(&path, junit::render(&reports))
-    {
-        eprintln!(
-            "{}: error: failed to write JUnit report: {e}",
-            path.display()
-        );
+    if let Err(e) = write_files(&output, &doc.info.title, &reports, &opts) {
+        eprintln!("{e}");
         return ExitCode::from(2);
-    }
-    if let (Some(path), Some(all)) = (har_file, &opts.exchanges) {
-        let har = to_har(&all.lock().unwrap_or_else(|p| p.into_inner()));
-        if let Err(e) = std::fs::write(&path, format!("{har:#}\n")) {
-            eprintln!("{}: error: failed to write HAR: {e}", path.display());
-            return ExitCode::from(2);
-        }
     }
     if reports.iter().all(|r| r.passed) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Writes the report files that were asked for.
+fn write_files(
+    output: &Output,
+    title: &str,
+    reports: &[WorkflowReport],
+    opts: &RunOptions,
+) -> Result<(), String> {
+    let write = |path: &PathBuf, what: &str, text: String| {
+        std::fs::write(path, text)
+            .map_err(|e| format!("{}: error: failed to write {what}: {e}", path.display()))
+    };
+    if let Some(path) = &output.junit {
+        write(path, "JUnit report", junit::render(reports))?;
+    }
+    let Some(all) = &opts.exchanges else {
+        return Ok(());
+    };
+    let all = all.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(path) = &output.har {
+        write(path, "HAR", format!("{:#}\n", to_har(&all)))?;
+    }
+    if let Some(path) = &output.html {
+        let page = html::render_run(title, reports, &all, output.trace_url.as_ref());
+        write(path, "HTML report", page)?;
+    }
+    Ok(())
 }
 
 /// Loads and validates an Arazzo file and the sources it describes.
@@ -359,7 +427,7 @@ async fn fetch_remote(
     Ok(())
 }
 
-fn print_report(r: &WorkflowReport, indent: &str) {
+fn print_report(r: &WorkflowReport, indent: &str, trace_url: Option<&TraceUrl>) {
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
     println!("{indent}{} {}", mark(r.passed), r.workflow_id);
     for s in &r.steps {
@@ -375,7 +443,7 @@ fn print_report(r: &WorkflowReport, indent: &str) {
             s.duration_ms
         );
         if let Some(w) = &s.workflow {
-            print_report(w, &format!("{indent}    "));
+            print_report(w, &format!("{indent}    "), trace_url);
         }
         for c in s.criteria.iter().filter(|c| !c.passed) {
             match &c.error {
@@ -387,12 +455,14 @@ fn print_report(r: &WorkflowReport, indent: &str) {
             println!("{indent}      error: {e}");
         }
         if let (false, Some(span)) = (s.passed, &s.span) {
-            println!("{indent}      trace: {}", span.trace_id);
+            let id = span.trace_id.to_string();
+            let trace = trace_url.map_or(id, |url| url.of(span));
+            println!("{indent}      trace: {trace}");
         }
     }
     if let Some(t) = &r.transferred_to {
         println!("{indent}  → goto workflow {}", t.workflow_id);
-        print_report(t, &format!("{indent}    "));
+        print_report(t, &format!("{indent}    "), trace_url);
     }
     if let Some(e) = &r.error {
         println!("{indent}  error: {e}");
