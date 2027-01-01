@@ -255,6 +255,9 @@ pub struct StepReport {
 pub struct WorkflowReport {
     pub workflow_id: String,
     pub passed: bool,
+    /// The trace of the run, if its requests have a `traceparent`.
+    #[serde(skip)]
+    pub trace_id: Option<TraceId>,
     pub steps: Vec<StepReport>,
     pub outputs: IndexMap<String, Value>,
     /// The workflow a `goto` action handed control to; its result is this
@@ -358,6 +361,7 @@ impl<'a> Ctx<'a> {
             let mut report = WorkflowReport {
                 workflow_id: workflow_id.clone(),
                 passed: false,
+                trace_id: scope.trace_id,
                 steps: Vec::new(),
                 outputs: IndexMap::new(),
                 transferred_to: None,
@@ -919,7 +923,7 @@ async fn run_step(
 
 /// An error without its URL, which may hold secrets, and with the cause at the
 /// root of it, such as a refused connection.
-fn describe(e: reqwest::Error) -> String {
+pub fn describe(e: reqwest::Error) -> String {
     let e = e.without_url();
     let mut root: &dyn std::error::Error = &e;
     while let Some(source) = root.source() {

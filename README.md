@@ -83,6 +83,10 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
   - 秘密の値は `--har` と同じ規則で伏せます。outputs も、秘密らしい名前の値は伏せます。秘密らしい名前のない個人データは残るので、渡す相手に注意してください
   - 20,000 文字を超える本文は途中までです（全体は `--har` にあります）
 - `--trace-url 'http://localhost:16686/trace/{traceId}'` のように、トレースを見るツールのアドレスを渡すと、HTML のトレース ID がリンクになり、テキスト出力にもそのアドレスを出します。`{spanId}` も使えます
+- `--otlp-endpoint http://localhost:4318` で、実行結果を OpenTelemetry のスパンとして OTLP/HTTP で送ります。ワークフロー、ステップの順に親子になり、リクエストを送ったステップの下には、サービス側が記録したスパンがつながります。OpenTelemetry Collector のほか、Jaeger など OTLP を直接受け取れるツールにも送れます
+  - 指定しないときは、`OTEL_EXPORTER_OTLP_ENDPOINT` か `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` があればそこへ送ります。認証用のヘッダー（`OTEL_EXPORTER_OTLP_HEADERS`）、`OTEL_SERVICE_NAME`（既定は `hornet`）、`OTEL_RESOURCE_ATTRIBUTES` なども使えます。環境変数での送信は `OTEL_TRACES_EXPORTER=none` で止められます
+  - 送れなかったときは警告を出すだけで、終了コードは変わりません
+  - 形式は JSON です。gRPC には対応していません
 - `--har FILE` で、送ったリクエストと応答を順に HAR 1.2 で書き出します（リトライ、ネストしたワークフロー、送信に失敗したリクエストを含む）。`Authorization`・Cookie・`x-security` の値と、秘密らしい名前のヘッダー・クエリ・ボディ項目の値は `masked-0001` のような値に置き換え、同じ値がほかの場所に現れたときも置き換えます。同じ値は同じ置き換えになるので、どの応答のトークンをどのリクエストが送ったかは追えます。秘密らしい名前のない個人データはそのまま残ります。リダイレクトは最終応答だけを記録し、`comment` に行き先を書きます
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
 
