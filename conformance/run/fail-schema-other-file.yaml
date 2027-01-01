@@ -1,0 +1,20 @@
+# A recursive schema in another file is checked at every level.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: call
+          operationId: getTree
+          successCriteria: [{ condition: $statusCode == 200 }]
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /tree }
+    response: { status: 200, body: { name: a, folders: [{ name: b, folders: [{}] }] } }
+expect:
+  passed: false
+  steps: { call: false }
+  reasons: { call: "/folders/0/folders/0" }

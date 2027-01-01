@@ -1,0 +1,24 @@
+openapi: 3.0.4
+info: { title: schemas, version: 1.0.0 }
+paths:
+  /offer:
+    get:
+      operationId: getOffer
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  note: { type: string, nullable: true }
+                  price: { type: number, minimum: 0, exclusiveMinimum: true }
+                  seller:
+                    nullable: true
+                    allOf: [{ $ref: "#/components/schemas/Seller" }]
+components:
+  schemas:
+    Seller:
+      type: object
+      properties: { name: { type: string } }

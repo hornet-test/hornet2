@@ -10,6 +10,7 @@ git history and the `v0.1-legacy` tag; do not port it back.
 
 ```
 crates/hornet-core/   library: model, loader, validate, expr (runtime expressions), pointer,
+                      schema (responses against OpenAPI schemas),
                       runtime (evaluating expressions), criteria (successCriteria),
                       import (HAR -> Arazzo/OpenAPI, dependency inference),
                       har (writing HAR, masking), record (recording proxy),

@@ -7,7 +7,7 @@
 //! executor needs.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -86,6 +86,10 @@ pub struct Sources {
     docs: IndexMap<String, Value>,
     /// Path and method of each operationId, by source description name.
     operation_ids: HashMap<String, HashMap<String, (String, &'static str)>>,
+    /// Where the documents that are local files were read from.
+    files: HashMap<String, PathBuf>,
+    /// What responses are checked against, prepared when first needed.
+    pub(crate) checks: crate::schema::Checks,
 }
 
 impl Sources {
@@ -97,16 +101,24 @@ impl Sources {
     /// files are not followed; [`load_files`](Self::load_files) does that.
     pub fn insert(&mut self, name: impl Into<String>, mut doc: Value) {
         crate::refs::inline(&mut doc, None);
-        self.add(name.into(), doc);
+        let name = name.into();
+        self.files.remove(&name);
+        self.add(name, doc);
     }
 
     fn add(&mut self, name: String, doc: Value) {
+        self.checks = Default::default();
         self.operation_ids.insert(name.clone(), operation_ids(&doc));
         self.docs.insert(name, doc);
     }
 
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.docs.get(name)
+    }
+
+    /// The file a document was read from, if it is a local file.
+    pub(crate) fn file(&self, name: &str) -> Option<&Path> {
+        self.files.get(name).map(PathBuf::as_path)
     }
 
     /// The loaded documents by source description name.
@@ -133,6 +145,7 @@ impl Sources {
                 Ok(mut v) => {
                     crate::refs::inline(&mut v, Some(&path));
                     sources.add(sd.name.clone(), v);
+                    sources.files.insert(sd.name.clone(), path);
                 }
                 Err(message) => errors.push(SourceError {
                     name: sd.name.clone(),

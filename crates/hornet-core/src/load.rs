@@ -1,7 +1,8 @@
 //! Runs workflows over and over from many virtual users (VUs).
 //!
 //! Every iteration runs like [`run_workflow`](crate::run_workflow), so load tests resolve,
-//! send and check requests exactly as `hornet run` does.
+//! send and check requests as `hornet run` does, except that responses are
+//! compared with their OpenAPI schema only on request, because that costs time.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +44,8 @@ pub struct LoadOptions {
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
+    /// Like [`RunOptions::check_schema`].
+    pub check_schema: bool,
 }
 
 /// Latency percentiles in milliseconds.
@@ -164,7 +167,9 @@ impl Stats {
             self.error(format!("{id}: {e}"));
         }
         for c in s.criteria.iter().filter(|c| !c.passed) {
-            self.error(format!("{id}: criterion failed: {}", c.condition));
+            let why = c.error.iter().map(|e| format!(" ({e})"));
+            let why: String = why.collect();
+            self.error(format!("{id}: criterion failed: {}{why}", c.condition));
         }
     }
 
@@ -319,6 +324,7 @@ pub async fn run_load(
             base_url: opts.base_url.clone(),
             client: builder.build().map_err(|e| e.to_string())?,
             no_proxy: opts.no_proxy,
+            check_schema: opts.check_schema,
             exchanges: None,
         });
     }

@@ -1,0 +1,22 @@
+Folder:
+  type: object
+  required: [name]
+  properties:
+    name: { type: string }
+    folders:
+      type: array
+      items: { $ref: "#/Folder" }
+Owner:
+  type: object
+  required: [email]
+  properties:
+    email: { type: string }
+owners:
+  get:
+    operationId: getOwner
+    responses:
+      "200":
+        description: ok
+        content:
+          application/json:
+            schema: { $ref: "#/Owner" }

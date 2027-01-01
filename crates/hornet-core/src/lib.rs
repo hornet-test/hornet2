@@ -19,6 +19,7 @@ mod refs;
 pub mod respect;
 pub mod run;
 pub mod runtime;
+mod schema;
 pub mod threshold;
 pub mod validate;
 

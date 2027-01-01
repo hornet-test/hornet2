@@ -1,0 +1,23 @@
+# A body that does not match the schema fails the step even when its
+# successCriteria pass, as in Redocly Respect. The message names the place but
+# not the value, which may be secret.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: call
+          operationId: getPet
+          parameters: [{ name: id, in: path, value: 1 }]
+          successCriteria: [{ condition: $statusCode == 200 }]
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /pets/1 }
+    response: { status: 200, body: { id: "1", name: Rex } }
+expect:
+  passed: false
+  steps: { call: false }
+  reasons: { call: "/id: value is not of type" }

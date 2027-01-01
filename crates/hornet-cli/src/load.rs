@@ -32,6 +32,10 @@ pub struct LoadArgs {
     /// Send every request to this base URL instead of the OpenAPI servers.
     #[arg(long)]
     base_url: Option<String>,
+    /// Also fail steps whose response does not match the OpenAPI description,
+    /// as `hornet run` does. Slower, because every JSON body is read whole.
+    #[arg(long)]
+    schema_check: bool,
     /// Virtual users running the workflow at the same time; with a rate, the
     /// most that may run at once.
     #[arg(long, default_value_t = 10)]
@@ -116,6 +120,7 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         thresholds: args.thresholds,
         base_url: args.base_url,
         no_proxy: false,
+        check_schema: args.schema_check,
     };
     run_load(doc, sources, workflows, &opts).await
 }

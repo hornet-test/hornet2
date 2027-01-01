@@ -1,0 +1,45 @@
+openapi: 3.1.0
+info: { title: schemas, version: 1.0.0 }
+paths:
+  /pets/{id}:
+    get:
+      operationId: getPet
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /tree:
+    get:
+      operationId: getTree
+      responses:
+        2XX:
+          description: a folder, described in another file
+          content:
+            application/*:
+              schema: { $ref: "shared/schemas.yaml#/Folder" }
+  /owners:
+    $ref: shared/schemas.yaml#/owners
+components:
+  responses:
+    Problem:
+      description: a problem
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [title]
+            properties: { title: { type: string } }
+  schemas:
+    Pet:
+      type: object
+      required: [id, name, secret]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        nickname: { type: [string, "null"] }
+        born: { type: string, format: date }
+        # Sent in requests only, so a response lacks it although it is required.
+        secret: { type: string, writeOnly: true }

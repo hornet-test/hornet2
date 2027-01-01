@@ -61,6 +61,10 @@ enum Command {
         /// Send every request to this base URL instead of the OpenAPI servers.
         #[arg(long)]
         base_url: Option<String>,
+        /// Do not compare responses with the content types and schemas in the
+        /// OpenAPI description.
+        #[arg(long)]
+        no_schema_check: bool,
         /// Output format.
         #[arg(long, value_enum, default_value_t = RunFormat::Text)]
         format: RunFormat,
@@ -161,10 +165,18 @@ fn main() -> ExitCode {
             workflows,
             inputs,
             base_url,
+            no_schema_check,
             format,
             junit,
             har,
         } => {
+            let opts = RunOptions {
+                base_url,
+                client: reqwest::Client::new(),
+                no_proxy: false,
+                check_schema: !no_schema_check,
+                exchanges: har.is_some().then(Default::default),
+            };
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
                 Err(e) => {
@@ -172,7 +184,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit, har))
+            runtime.block_on(run(&file, &workflows, inputs, opts, format, junit, har))
         }
     }
 }
@@ -181,17 +193,11 @@ async fn run(
     file: &std::path::Path,
     workflows: &[String],
     inputs: Vec<(String, String)>,
-    base_url: Option<String>,
+    opts: RunOptions,
     format: RunFormat,
     junit_file: Option<PathBuf>,
     har_file: Option<PathBuf>,
 ) -> ExitCode {
-    let opts = RunOptions {
-        base_url,
-        client: reqwest::Client::new(),
-        no_proxy: false,
-        exchanges: har_file.is_some().then(Default::default),
-    };
     let (doc, sources) = match open(file, &opts.client).await {
         Ok(o) => o,
         Err(e) => {
