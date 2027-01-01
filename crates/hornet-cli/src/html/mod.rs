@@ -2,6 +2,7 @@
 //! can be kept as a CI artifact, sent to someone and opened anywhere.
 
 mod chart;
+mod exchange;
 mod load;
 mod run;
 

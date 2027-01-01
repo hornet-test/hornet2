@@ -6,10 +6,12 @@
 
 use std::cmp::Ordering;
 
+use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::expr::{self, Expression};
+use crate::har::reads_secret;
 use crate::model::Criterion;
 use crate::runtime::{Runtime, to_text};
 
@@ -21,6 +23,39 @@ pub struct CriterionResult {
     /// Why the criterion could not be evaluated, if it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The values that made the criterion fail, by the expressions in it that
+    /// read them: `null` for none and `***` for what its name says is a
+    /// credential. `run_workflow` also cuts long values and masks credentials
+    /// of the request and in the values.
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub actual: IndexMap<String, Value>,
+}
+
+impl CriterionResult {
+    pub(crate) fn new(condition: String, passed: bool, error: Option<String>) -> Self {
+        CriterionResult {
+            condition,
+            passed,
+            error,
+            actual: IndexMap::new(),
+        }
+    }
+
+    /// The values that made the criterion fail, in words.
+    pub fn actual_text(&self) -> Option<String> {
+        let one = |(expression, value): (&String, &Value)| match value {
+            Value::Null => format!("{expression} had no value"),
+            value => format!("{expression} was {value}"),
+        };
+        let all: Vec<String> = self.actual.iter().map(one).collect();
+        (!all.is_empty()).then(|| all.join(", "))
+    }
+
+    /// The same in parentheses, to follow the condition.
+    pub fn actual_suffix(&self) -> String {
+        let text = self.actual_text().map(|t| format!(" ({t})"));
+        text.unwrap_or_default()
+    }
 }
 
 /// Evaluates every criterion. The list passes when all of them pass.
@@ -49,17 +84,68 @@ pub fn evaluate(c: &Criterion, rt: &Runtime) -> CriterionResult {
         "xpath" => Err("xpath criteria are not supported yet".to_string()),
         other => Err(format!("unknown criterion type `{other}`")),
     };
-    match outcome {
-        Ok(passed) => CriterionResult {
-            condition: c.condition.clone(),
-            passed,
-            error: None,
-        },
-        Err(error) => CriterionResult {
-            condition: c.condition.clone(),
-            passed: false,
-            error: Some(error),
-        },
+    let (passed, error) = match outcome {
+        Ok(passed) => (passed, None),
+        Err(error) => (false, Some(error)),
+    };
+    let mut result = CriterionResult::new(c.condition.clone(), passed, error);
+    if !passed && result.error.is_none() {
+        result.actual = match kind {
+            "simple" => parse_simple(&c.condition)
+                .map(|ast| operands(&ast, rt))
+                .unwrap_or_default(),
+            _ => context(c, rt)
+                .map(|value| {
+                    let name = c.context.clone().unwrap_or_default();
+                    let value = operand(&name, value.unwrap_or_default());
+                    IndexMap::from([(name, value)])
+                })
+                .unwrap_or_default(),
+        };
+    }
+    result
+}
+
+/// What the expressions that decided on a failed condition read.
+fn operands(node: &Node, rt: &Runtime) -> IndexMap<String, Value> {
+    fn add(node: &Node, rt: &Runtime, out: &mut IndexMap<String, Value>) {
+        match node {
+            Node::Lit(_) => {}
+            Node::Expr(_) | Node::Prop(..) | Node::Index(..) => {
+                if let Some(name) = name(node) {
+                    let value = operand(&name, eval(node, rt));
+                    out.insert(name, value);
+                }
+            }
+            Node::Not(inner) => add(inner, rt, out),
+            // The right side does not matter once the left one failed.
+            Node::And(a, b) => add(if truthy(&eval(a, rt)) { b } else { a }, rt, out),
+            Node::Or(a, b) | Node::Cmp(a, _, b) => {
+                add(a, rt, out);
+                add(b, rt, out);
+            }
+        }
+    }
+    let mut out = IndexMap::new();
+    add(node, rt, &mut out);
+    out
+}
+
+fn operand(name: &str, value: Value) -> Value {
+    match reads_secret(name) && !value.is_null() {
+        true => "***".into(),
+        false => value,
+    }
+}
+
+/// An expression with what is read from its value, as in the condition.
+fn name(node: &Node) -> Option<String> {
+    match node {
+        Node::Expr(e) => Some(e.to_string()),
+        Node::Prop(inner, prop) => Some(format!("{}.{prop}", name(inner)?)),
+        Node::Index(inner, Value::String(key)) => Some(format!("{}['{key}']", name(inner)?)),
+        Node::Index(inner, key) => Some(format!("{}[{key}]", name(inner)?)),
+        _ => None,
     }
 }
 

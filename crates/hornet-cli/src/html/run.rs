@@ -10,13 +10,10 @@ use hornet_core::{StepReport, WorkflowReport};
 use reqwest::Url;
 use serde_json::Value;
 
-use super::chart::number;
+use super::exchange::{duration, exchange, phases, table};
 use super::{mark, page, tile, trace_link};
 use crate::TraceUrl;
 use crate::junit::escape;
-
-/// Longer bodies are cut; `--har` has them whole.
-const MAX_BODY: usize = 20_000;
 
 pub fn render(
     title: &str,
@@ -79,23 +76,6 @@ fn span_of(steps: &[&StepReport]) -> Option<(SystemTime, SystemTime)> {
 
 fn since(start: SystemTime, t: SystemTime) -> Duration {
     t.duration_since(start).unwrap_or_default()
-}
-
-fn duration(d: Duration) -> String {
-    match d.as_secs_f64() {
-        s if s >= 1.0 => format!("{s:.2} s"),
-        s => format!("{:.0} ms", s * 1000.0),
-    }
-}
-
-/// The phases of a request that there were, as text.
-fn phases(t: &Timings, separator: &str) -> String {
-    let all = Timings::NAMES.into_iter().zip(t.phases());
-    let all = all.filter_map(|(name, took)| {
-        let ms = took?.as_secs_f64() * 1000.0;
-        Some(format!("{name} {} ms", number(ms)))
-    });
-    all.collect::<Vec<_>>().join(separator)
 }
 
 /// A step on the time axis, by percent, with a part for each phase. What is
@@ -231,8 +211,10 @@ impl View<'_> {
         if !s.criteria.is_empty() {
             self.push("<h3>Criteria</h3>\n<ul class=\"plain\">\n");
             for c in &s.criteria {
-                let why = c.error.iter().map(|e| format!(": {}", self.text(e)));
-                let why: String = why.collect();
+                let why = match &c.error {
+                    Some(e) => self.text(&format!(": {e}")),
+                    None => self.text(&c.actual_suffix()),
+                };
                 let condition = self.text(&c.condition);
                 let mark = mark(c.passed);
                 let _ = writeln!(self.out, "<li>{mark} <code>{condition}</code>{why}</li>");
@@ -241,7 +223,8 @@ impl View<'_> {
         }
         self.outputs("Outputs", &s.outputs);
         if let Some(e) = s.exchange.and_then(|i| self.exchanges.get(i)) {
-            self.exchange(e);
+            let shown = exchange(&mut self.mask, e, !s.passed);
+            self.push(&shown);
         }
         if let Some(w) = &s.workflow {
             self.workflow(w);
@@ -258,69 +241,6 @@ impl View<'_> {
             .into_iter()
             .map(|(k, v)| (k.clone(), self.mask.value(k, v).to_string()))
             .collect();
-        self.table(title, &rows);
-    }
-
-    fn table(&mut self, title: &str, rows: &[(String, String)]) {
-        if rows.is_empty() {
-            return;
-        }
-        let _ = writeln!(self.out, "<h3>{title}</h3>\n<table>");
-        for (k, v) in rows {
-            let (k, v) = (escape(k), escape(&cut(v)));
-            let _ = writeln!(
-                self.out,
-                "<tr><td><code>{k}</code></td><td><code>{v}</code></td></tr>"
-            );
-        }
-        self.push("</table>\n");
-    }
-
-    fn exchange(&mut self, e: &Exchange) {
-        let entry = self.mask.entry(e);
-        let headers = |message: &Value| -> Vec<(String, String)> {
-            let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-            let list = message["headers"].as_array().into_iter().flatten();
-            list.map(|h| (text(&h["name"]), text(&h["value"])))
-                .collect()
-        };
-        let request = &entry["request"];
-        self.table("Request headers", &headers(request));
-        self.body("Request body", &request["postData"]);
-        if e.response.is_some() {
-            let response = &entry["response"];
-            self.table("Response headers", &headers(response));
-            self.body("Response body", &response["content"]);
-        }
-    }
-
-    /// The body in a HAR `postData` or `content` object.
-    fn body(&mut self, title: &str, body: &Value) {
-        let Some(text) = body["text"].as_str().filter(|t| !t.is_empty()) else {
-            return;
-        };
-        let shown = if body["encoding"] == "base64" {
-            format!(
-                "({}, not shown)",
-                body["mimeType"].as_str().unwrap_or("binary")
-            )
-        } else {
-            let json = serde_json::from_str::<Value>(text).ok();
-            let json = json.filter(|v| v.is_object() || v.is_array());
-            let pretty = json.and_then(|v| serde_json::to_string_pretty(&v).ok());
-            cut(pretty.as_deref().unwrap_or(text))
-        };
-        let _ = writeln!(self.out, "<h3>{title}</h3>\n<pre>{}</pre>", escape(&shown));
-    }
-}
-
-fn cut(text: &str) -> String {
-    match text.char_indices().nth(MAX_BODY) {
-        Some((end, _)) => format!(
-            "{}\n… ({} more bytes; --har writes all of it)",
-            &text[..end],
-            text.len() - end
-        ),
-        None => text.to_string(),
+        self.push(&table(title, &rows));
     }
 }

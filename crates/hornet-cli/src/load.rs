@@ -496,6 +496,12 @@ fn print_report(r: &LoadReport, trace_url: Option<&TraceUrl>) {
     }
     for (message, n) in &r.errors {
         println!("  {n} x {message}");
+        if let Some(example) = r.error_examples.get(message) {
+            println!("    for example: {example}");
+        }
+        if let Some(e) = r.error_samples.get(message).and_then(|s| s.first()) {
+            crate::print_body(e, "    ");
+        }
         if let Some(span) = r.error_traces.get(message).and_then(|t| t.first()) {
             println!("    trace: {}", crate::trace_text(span, trace_url));
         }

@@ -3,12 +3,13 @@
 use std::fmt::Write;
 use std::time::{Duration, SystemTime};
 
-use hornet_core::har::timestamp;
+use hornet_core::har::{Masker, timestamp};
 use hornet_core::load::Latency;
 use hornet_core::timing::{Phases, Timings};
 use hornet_core::{Interval, LoadReport, SpanContext};
 
 use super::chart::{Series, columns, lines, number};
+use super::exchange::{duration, exchange, phases as phase_text};
 use super::{mark, page, tile, trace_link};
 use crate::TraceUrl;
 use crate::junit::escape;
@@ -47,7 +48,10 @@ pub fn render(title: &str, r: &LoadReport, trace_url: Option<&TraceUrl>) -> Stri
     table(&mut out, "Thresholds", &["", "Limit", "Result"], rows);
     let traced = !r.error_traces.is_empty();
     let rows = r.errors.iter().map(|(message, n)| {
-        let mut row = vec![number(*n as f64), code(message)];
+        let example = r.error_examples.get(message);
+        let example = example.map(|e| format!("<br><span class=\"muted\">{}</span>", escape(e)));
+        let message_cell = code(message) + &example.unwrap_or_default();
+        let mut row = vec![number(*n as f64), message_cell];
         if traced {
             let spans = r.error_traces.get(message).into_iter().flatten();
             let links = spans.map(|s| trace(s, trace_url));
@@ -57,6 +61,7 @@ pub fn render(title: &str, r: &LoadReport, trace_url: Option<&TraceUrl>) -> Stri
     });
     let head = ["Count", "Message", "Traces"];
     table(&mut out, "Errors", &head[..2 + usize::from(traced)], rows);
+    samples(&mut out, r);
     charts(&mut out, &r.timeline);
     let traced = r.steps.values().any(|s| !s.slowest_traces.is_empty());
     let rows = r.steps.iter().map(|(id, s)| {
@@ -141,6 +146,38 @@ pub fn render(title: &str, r: &LoadReport, trace_url: Option<&TraceUrl>) -> Stri
     ];
     table(&mut out, "Over time", &head, rows);
     page(title, &out)
+}
+
+/// Some of the requests behind each failure message, folded.
+fn samples(out: &mut String, r: &LoadReport) {
+    if r.error_samples.is_empty() {
+        return;
+    }
+    let all = r.error_samples.values().flatten();
+    let mut mask = Masker::new(all.map(|e| &**e));
+    out.push_str("<section class=\"card wide\"><h2>Failed requests</h2>\n");
+    for (message, samples) in &r.error_samples {
+        let _ = writeln!(out, "<h3>{}</h3>", code(message));
+        for e in samples {
+            let url = escape(&mask.url(&e.url));
+            let status = e.response.as_ref().map(|r| format!(" → {}", r.status));
+            let _ = writeln!(
+                out,
+                "<details class=\"sample\"><summary><code>{} {url}{}</code> \
+                 <span class=\"muted\">{}, {}</span></summary>\n<div class=\"body\">",
+                escape(&e.method),
+                status.unwrap_or_default(),
+                duration(e.elapsed),
+                timestamp(e.started),
+            );
+            if let Some(t) = &e.timings {
+                let _ = writeln!(out, "<p>{}</p>", escape(&phase_text(t, " · ")));
+            }
+            out.push_str(&exchange(&mut mask, e, true));
+            out.push_str("</div>\n</details>\n");
+        }
+    }
+    out.push_str("</section>\n");
 }
 
 /// What a reader has to know to judge the numbers.

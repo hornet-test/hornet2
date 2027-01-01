@@ -23,7 +23,8 @@ that must be rejected, and strings with embedded `{$...}` expressions.
 
 Criterion Objects evaluated against one set of runtime data (status code,
 inputs, step outputs, response headers and body). Each case says whether it
-must pass and whether it must report an evaluation error. Covers `simple`,
+must pass, whether it must report an evaluation error and, for some failures,
+which values the failure must show (`actual`). Covers `simple`,
 `regex` and `jsonpath`; `xpath` must fail with an error until it is supported.
 
 ## resolve/

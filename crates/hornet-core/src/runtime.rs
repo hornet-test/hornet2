@@ -90,6 +90,13 @@ impl MessageData {
         self.received.as_ref().map(|r| r.json().ok_or(()))
     }
 
+    /// The text of the received body, up to about `max` bytes.
+    pub(crate) fn received_start(&self, max: usize) -> String {
+        let text = self.received.as_ref().map_or("", |r| &r.text);
+        let end = (max..text.len()).find(|i| text.is_char_boundary(*i));
+        text[..end.unwrap_or(text.len())].to_string()
+    }
+
     fn body(&self) -> Option<&Value> {
         self.body
             .as_ref()

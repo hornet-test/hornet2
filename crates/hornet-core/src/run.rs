@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use hyper::body::Bytes;
 use indexmap::IndexMap;
 use reqwest::Url;
 use reqwest::cookie::{CookieStore, Jar};
@@ -22,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::criteria::{self, CriterionResult};
 use crate::encoding::{decode_cookie, encode_form_component, encode_path_segment};
-use crate::har::{self, Exchange, ResponseData};
+use crate::har::{self, Exchange, Masker, ResponseData};
 use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
@@ -56,6 +57,9 @@ pub struct RunOptions {
     /// one, so that services record a trace [`StepReport::span`] leads to. The
     /// requests of a run share one trace, with those of nested workflows.
     pub traceparent: bool,
+    /// Keeps the request and response of failed steps in
+    /// [`StepReport::failed_exchange`].
+    pub keep_failed: bool,
 }
 
 /// The client and cookies of one browser-like session (`x-cookie-jar`).
@@ -245,6 +249,11 @@ pub struct StepReport {
     /// Where the request is in [`RunOptions::exchanges`].
     #[serde(skip)]
     pub exchange: Option<usize>,
+    /// The request and response of a failed step, with
+    /// [`RunOptions::keep_failed`]. It holds credentials, and long bodies may
+    /// be cut.
+    #[serde(skip)]
+    pub failed_exchange: Option<Arc<Exchange>>,
     pub criteria: Vec<CriterionResult>,
     pub outputs: IndexMap<String, Value>,
     /// The run of the workflow a `workflowId` step calls.
@@ -273,6 +282,31 @@ pub struct WorkflowReport {
     pub error: Option<String>,
 }
 
+impl WorkflowReport {
+    pub(crate) fn hide_credentials(&mut self) {
+        for s in &mut self.steps {
+            s.hide_credentials();
+            if let Some(w) = &mut s.workflow {
+                w.hide_credentials();
+            }
+        }
+        if let Some(t) = &mut self.transferred_to {
+            t.hide_credentials();
+        }
+    }
+}
+
+impl StepReport {
+    /// Makes the values that failed criteria read fit to be shown. This takes
+    /// too long to do for every failure of a load run.
+    pub(crate) fn hide_credentials(&mut self) {
+        let mut mask = Masker::new(self.failed_exchange.as_deref());
+        for value in self.criteria.iter_mut().flat_map(|c| c.actual.values_mut()) {
+            *value = mask.shown(value);
+        }
+    }
+}
+
 /// Upper bound on step runs in one workflow, so `goto` loops terminate.
 const MAX_STEP_RUNS: usize = 1000;
 /// Upper bound on nested workflow calls.
@@ -288,7 +322,9 @@ pub async fn run_workflow(
 ) -> WorkflowReport {
     let sessions = SessionPool::default();
     let trace = opts.traceparent;
-    run_pooled(doc, sources, workflow_id, inputs, opts, trace, &sessions).await
+    let mut report = run_pooled(doc, sources, workflow_id, inputs, opts, trace, &sessions).await;
+    report.hide_credentials();
+    report
 }
 
 /// Like [`run_workflow`], taking the sessions it needs from `sessions` and
@@ -526,6 +562,7 @@ impl<'a> Ctx<'a> {
             span: None,
             timings: None,
             exchange: None,
+            failed_exchange: None,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
             workflow: None,
@@ -873,38 +910,47 @@ async fn run_step(
         }
         req = req.header(k, v);
     }
-    let sent_body = opts.exchanges.as_ref().and(body.clone());
+    let body = body.map(Bytes::from);
+    let sent_body = body.clone().unwrap_or_default();
     if let Some(b) = body {
         req = req.body(b);
     }
     if let Some(ms) = step.timeout {
         req = req.timeout(Duration::from_millis(ms));
     }
-    let mut exchange = opts.exchanges.is_some().then(|| {
+    // The response may change them.
+    let cookies = session
+        .filter(|_| opts.exchanges.is_some() || opts.keep_failed)
+        .and_then(|s| s.jar.cookies(&url));
+    let sent = (SystemTime::now(), rt.method.clone().unwrap_or_default());
+    // Most requests need no copy of what was sent.
+    let describe_sent = |request: &MessageData| {
         let mut headers: Vec<(String, String)> = request.headers.clone().into_iter().collect();
-        if let Some(cookies) = session.and_then(|s| s.jar.cookies(&url)) {
+        if let Some(cookies) = &cookies {
             headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
             let cookies = String::from_utf8_lossy(cookies.as_bytes()).into();
             headers.push(("Cookie".into(), cookies));
         }
         Exchange {
-            started: SystemTime::now(),
+            started: sent.0,
             elapsed: Duration::ZERO,
-            method: rt.method.clone().unwrap_or_default(),
+            method: sent.1.clone(),
             url: url.clone(),
             request_headers: headers,
-            request_body: sent_body.unwrap_or_default().into(),
+            request_body: sent_body.to_vec(),
             response: None,
             timings: None,
-            secrets,
+            secrets: secrets.clone(),
             comment: Some(format!("{}: {}", workflow.workflow_id, step.step_id)),
         }
-    });
+    };
+    let mut exchange = opts.exchanges.is_some().then(|| describe_sent(&request));
     let started = Instant::now();
     rt.request = Some(request);
     let result = receive(req, exchange.as_mut(), sr).await;
+    let elapsed = started.elapsed();
     if let (Some(all), Some(mut e)) = (&opts.exchanges, exchange) {
-        e.elapsed = started.elapsed();
+        e.elapsed = elapsed;
         e.timings = sr.timings;
         if let (Err(why), Some(comment)) = (&result, &mut e.comment) {
             *comment += &format!(" ({why})");
@@ -913,18 +959,52 @@ async fn run_step(
         sr.exchange = Some(all.len());
         all.push(e);
     }
-    let (status, response) = result?;
+    let result = match result {
+        Ok((status, response)) => check(step, sources, op.as_ref(), opts, status, response, rt, sr),
+        Err(e) => Err(e),
+    };
+    if opts.keep_failed && (result.is_err() || !criteria::all_passed(&sr.criteria)) {
+        let mut e = describe_sent(rt.request.as_ref().expect("the request just sent"));
+        (e.elapsed, e.timings) = (elapsed, sr.timings);
+        // Without a status there is only the response of an earlier step.
+        let response = rt.response.as_ref().filter(|_| sr.status_code.is_some());
+        e.response = response.map(|r| ResponseData {
+            status: sr.status_code.unwrap_or_default(),
+            http_version: String::new(),
+            headers: r.headers.clone().into_iter().collect(),
+            body: r.received_start(MAX_KEPT_BODY).into(),
+        });
+        sr.failed_exchange = Some(Arc::new(e));
+    }
+    result
+}
+
+/// How much of a response to keep of a failed step, as a load run can have
+/// many.
+const MAX_KEPT_BODY: usize = 64 * 1024;
+
+/// Checks a response and reads the outputs of the step from it.
+#[allow(clippy::too_many_arguments)]
+fn check(
+    step: &Step,
+    sources: &Sources,
+    op: Option<&crate::openapi::Operation>,
+    opts: &RunOptions,
+    status: u16,
+    response: MessageData,
+    rt: &mut Runtime,
+    sr: &mut StepReport,
+) -> Result<(), String> {
     sr.status_code = Some(status);
     rt.status_code = Some(status);
     // Before the criteria, which then read the body this had to parse.
-    let schema_check = op
-        .as_ref()
-        .and_then(|op| crate::schema::check(sources, op, status, &response, opts.schema_check));
+    let schema_check =
+        op.and_then(|op| crate::schema::check(sources, op, status, &response, opts.schema_check));
     rt.response = Some(response);
     rt.outputs.clear();
 
     sr.criteria = if step.success_criteria.is_empty() {
-        vec![default_status_check(op.as_ref(), status)]
+        vec![default_status_check(op, status)]
     } else {
         criteria::evaluate_all(&step.success_criteria, rt)
     };
@@ -1077,11 +1157,11 @@ fn default_status_check(op: Option<&crate::openapi::Operation>, status: u16) -> 
             passed,
         )
     };
-    CriterionResult {
-        condition,
-        passed,
-        error: None,
+    let mut result = CriterionResult::new(condition, passed, None);
+    if !passed {
+        result.actual.insert("$statusCode".into(), status.into());
     }
+    result
 }
 
 /// The step's parameters with the workflow's added; a step parameter wins
@@ -1276,6 +1356,7 @@ mod tests {
             schema_check: SchemaCheck::On,
             exchanges: None,
             traceparent: false,
+            keep_failed: false,
         };
         run_workflow(&doc, &sources, "w", json!({}), &opts).await
     }

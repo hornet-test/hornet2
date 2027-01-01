@@ -1,3 +1,4 @@
+mod curl;
 mod data;
 mod html;
 mod import;
@@ -11,7 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use hornet_core::har::to_har;
+use hornet_core::har::{Exchange, Masker, to_har};
 use hornet_core::model::SourceType;
 use hornet_core::profile::parse_duration;
 use hornet_core::timing::client_builder;
@@ -319,6 +320,7 @@ fn main() -> ExitCode {
                 schema_check: schema_check(!no_schema_check, no_additional_properties),
                 exchanges: (har.is_some() || html.is_some()).then(Default::default),
                 traceparent: !no_traceparent,
+                keep_failed: true,
             };
             let output = Output {
                 format,
@@ -476,7 +478,7 @@ async fn fetch_remote(
 fn print_report(r: &WorkflowReport, indent: &str, trace_url: Option<&TraceUrl>) {
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
     println!("{indent}{} {}", mark(r.passed), r.workflow_id);
-    for s in &r.steps {
+    for (i, s) in r.steps.iter().enumerate() {
         let request = match (&s.method, &s.url, s.status_code) {
             (Some(m), Some(u), Some(c)) => format!(" {m} {u} → {c}"),
             (Some(m), Some(u), None) => format!(" {m} {u}"),
@@ -494,11 +496,20 @@ fn print_report(r: &WorkflowReport, indent: &str, trace_url: Option<&TraceUrl>) 
         for c in s.criteria.iter().filter(|c| !c.passed) {
             match &c.error {
                 Some(e) => println!("{indent}      criterion `{}`: {e}", c.condition),
-                None => println!("{indent}      criterion failed: {}", c.condition),
+                None => println!(
+                    "{indent}      criterion failed: {}{}",
+                    c.condition,
+                    c.actual_suffix()
+                ),
             }
         }
         if let Some(e) = &s.error {
             println!("{indent}      error: {e}");
+        }
+        // Of a step that is tried again only the last response is of interest.
+        let again = r.steps.get(i + 1).is_some_and(|n| n.step_id == s.step_id);
+        if let (false, Some(e)) = (again, &s.failed_exchange) {
+            print_body(e, &format!("{indent}      "));
         }
         if let (false, Some(span)) = (s.passed, &s.span) {
             println!("{indent}      trace: {}", trace_text(span, trace_url));
@@ -513,6 +524,33 @@ fn print_report(r: &WorkflowReport, indent: &str, trace_url: Option<&TraceUrl>) 
     }
     for (k, v) in &r.outputs {
         println!("{indent}  output {k} = {v}");
+    }
+}
+
+/// How much of a response body goes to the terminal; reports have more.
+const MAX_LINES: usize = 10;
+const MAX_LINE: usize = 500;
+
+/// Prints the start of the response to a failed request, without credentials.
+fn print_body(e: &Exchange, indent: &str) {
+    let content = &Masker::new([e]).entry(e)["response"]["content"];
+    let Some(text) = content["text"].as_str() else {
+        return;
+    };
+    if content["encoding"] == "base64" {
+        return;
+    }
+    println!("{indent}response body:");
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    for line in lines.by_ref().take(MAX_LINES) {
+        // A body must not control the terminal or the CI system that reads it.
+        let mut chars = line.chars().filter(|c| !c.is_control());
+        let start: String = chars.by_ref().take(MAX_LINE).collect();
+        let more = if chars.next().is_some() { "…" } else { "" };
+        println!("{indent}| {start}{more}");
+    }
+    if lines.next().is_some() {
+        println!("{indent}| …");
     }
 }
 

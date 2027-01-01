@@ -729,7 +729,9 @@ workflows:
         let (ok, out, err) = hornet(&[&args[..], &["--format", format]].concat());
         assert!(!ok, "{out}{err}");
         assert!(out.contains("/name: value is not of type"), "{out}");
-        assert!(!out.contains("hunter2"), "{out}");
+        // Only the response body, which the text output ends with, has it.
+        let message = out.split("response body:").next().unwrap();
+        assert!(!message.contains("hunter2"), "{out}");
     }
     let (ok, out, err) = hornet(&[&args[..], &["--no-schema-check"]].concat());
     assert!(ok, "{out}{err}");
@@ -929,7 +931,7 @@ workflows:
         "<h3>Continued in</h3>",
         "<h2>second</h2>",
         "(image/png, not shown)",
-        " more bytes; --har writes all of it)",
+        "… (cut here; `hornet run --har` writes all of it)",
     ] {
         assert!(page.contains(part), "{part} not in {page}");
     }
@@ -1362,4 +1364,143 @@ async fn load_traces_a_share_of_iterations() {
         let args = ["load", &file, "--trace-sample-rate", bad];
         assert_eq!(hornet_exit(&args).0, Some(2), "{bad}");
     }
+}
+
+/// What a failure leaves to look into, without the credentials in it.
+#[tokio::test]
+async fn shows_what_made_a_step_fail() {
+    let server = MockServer::start().await;
+    let long = "x".repeat(600);
+    let lines: Vec<String> = (0..12).map(|n| format!("line {n}")).collect();
+    let text = format!("::error::sk-secret-77\n\n{long}\n{}", lines.join("\n"));
+    let answers = [
+        (
+            "/order",
+            "{\"total\":120,\"note\":\"for sk-secret-77\",\"token\":\"tk-55512\"}",
+        ),
+        ("/text", &text),
+    ];
+    for (at, body) in answers {
+        let body = ResponseTemplate::new(200).set_body_raw(body, "application/json");
+        let mock = Mock::given(path(at)).respond_with(body);
+        mock.mount(&server).await;
+    }
+    let image = ResponseTemplate::new(500).set_body_raw(vec![137, 80], "image/png");
+    let image = Mock::given(path("/image")).respond_with(image);
+    image.mount(&server).await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("why");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("api.yaml"),
+        "openapi: 3.1.0\ninfo: {title: t, version: '1'}\npaths:\n  /order: {post: {operationId: order}}\n  /text: {get: {operationId: text}}\n  /image: {get: {operationId: image}}\n",
+    )
+    .unwrap();
+    let src = r#"arazzo: 1.1.0
+info: { title: t, version: 1.0.0 }
+sourceDescriptions: [{ name: api, url: api.yaml }]
+workflows:
+  - workflowId: order
+    steps:
+      - stepId: create
+        operationId: order
+        parameters: [{ name: Authorization, in: header, value: Bearer sk-secret-77 }]
+        requestBody: { payload: { item: "it's" } }
+        successCriteria:
+          - condition: $response.body#/total < 100
+          - condition: $response.body#/note == 'x'
+          - condition: $response.body#/token == 'x'
+  - workflowId: text
+    steps:
+      - stepId: get
+        operationId: text
+        parameters: [{ name: X-Api-Key, in: header, value: sk-secret-77 }]
+        successCriteria: [{ condition: $statusCode == 201 }]
+        onFailure: [{ name: again, type: retry, retryLimit: 1 }]
+  - workflowId: image
+    steps: [{ stepId: get, operationId: image }]
+"#;
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (file, html, junit) = (path("w.arazzo.yaml"), path("r.html"), path("r.xml"));
+    std::fs::write(&file, src).unwrap();
+    let uri = server.uri();
+    let base = [&file, "--base-url", &uri, "--html", &html];
+    let clean = |what: &str, text: &str| {
+        for secret in ["sk-secret-77", "tk-55512"] {
+            assert!(!text.contains(secret), "{secret} in {what}: {text}");
+        }
+    };
+
+    let (code, out, err) = hornet_exit(&[&["run"], &base[..], &["--junit", &junit]].concat());
+    assert_eq!(code, Some(1), "{err}");
+    clean("output", &out);
+    for part in [
+        "criterion failed: $response.body#/total < 100 ($response.body#/total was 120)\n",
+        "($response.body#/note was \"for masked-0001\")",
+        "($response.body#/token was \"***\")",
+        "      response body:\n      | {\"total\":120,\"note\":\"for masked-0001\",",
+        "($statusCode was 200)",
+        "| ::error::masked-0001\n",
+        &format!("| {}…\n", "x".repeat(500)),
+        "| line 7\n      | …\n",
+        "($statusCode was 500)",
+    ] {
+        assert!(out.contains(part), "{part} not in {out}");
+    }
+    // Once for the two tries of `text`, and not for the image.
+    assert_eq!(out.matches("response body:").count(), 2, "{out}");
+    let junit = std::fs::read_to_string(&junit).unwrap();
+    clean("JUnit", &junit);
+    assert!(junit.contains("$response.body#/total was 120"), "{junit}");
+    let page = std::fs::read_to_string(&html).unwrap();
+    clean("report", &page);
+    for part in [
+        "($response.body#/total was 120)",
+        "<h3>Send it again</h3>",
+        "curl -iL 'http://127.0.0.1",
+        "&apos;Authorization: Bearer &apos;&quot;$MASKED_0001&quot;",
+        "--data-raw",
+    ] {
+        let part = part.replace("'", "&apos;");
+        assert!(page.contains(&part), "{part} not in {page}");
+    }
+
+    let more = [
+        "--rate",
+        "20",
+        "--duration",
+        "1s",
+        "-w",
+        "order=1",
+        "-w",
+        "text=1",
+    ];
+    let (code, out, err) = hornet_exit(&[&["load"], &base[..], &more].concat());
+    assert_eq!(code, Some(1), "{err}");
+    clean("load output", &out);
+    for part in [
+        "criterion failed: $response.body#/total < 100 (status 200)\n    for example: $response.body#/total was 120\n",
+        "    response body:\n    | {\"total\":120,\"note\":\"for masked-0001\",",
+    ] {
+        assert!(out.contains(part), "{part} not in {out}");
+    }
+    let page = std::fs::read_to_string(&html).unwrap();
+    clean("load report", &page);
+    for part in [
+        "<span class=\"muted\">$response.body#/total was 120</span>",
+        "<h2>Failed requests</h2>",
+        "/order → 200</code>",
+        "$MASKED_0001",
+    ] {
+        assert!(page.contains(part), "{part} not in {page}");
+    }
+    // Three for each of the four messages.
+    assert_eq!(page.matches("<details class=\"sample\">").count(), 12);
+
+    let json = [&base[..3], &more, &["--format", "json"]].concat();
+    let (_, out, _) = hornet_exit(&[&["load"], &json[..]].concat());
+    clean("JSON", &out);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let message = "order/create: criterion failed: $response.body#/total < 100 (status 200)";
+    let example = &json["errorExamples"][message];
+    assert_eq!(example, "$response.body#/total was 120", "{out}");
 }

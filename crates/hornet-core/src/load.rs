@@ -14,6 +14,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::har::Exchange;
 use crate::model::ArazzoDocument;
 use crate::openapi::Sources;
 use crate::profile::Profile;
@@ -197,6 +198,14 @@ pub struct LoadReport {
     /// For those messages, some of the requests that were traced.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub error_traces: BTreeMap<String, Vec<SpanContext>>,
+    /// For those messages about a criterion, the values one of the failures
+    /// had, without credentials.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub error_examples: BTreeMap<String, String>,
+    /// For those messages, some of the requests and responses. They hold
+    /// credentials: show them through a [`Masker`](crate::har::Masker).
+    #[serde(skip)]
+    pub error_samples: BTreeMap<String, Vec<Arc<Exchange>>>,
     /// Traced iterations [`LoadTracing::finished`] had no room for.
     #[serde(skip)]
     pub traces_left_out: u64,
@@ -209,6 +218,8 @@ pub struct LoadReport {
 const MAX_ERRORS: usize = 20;
 /// Traced requests to keep for each step and for each failure message.
 const MAX_TRACES: usize = 3;
+/// Requests and responses to keep for each failure message.
+const MAX_SAMPLES: usize = 3;
 /// Collectors shared between VUs: enough to avoid contention without paying
 /// for histograms per VU.
 const SHARDS: usize = 16;
@@ -248,6 +259,8 @@ struct Stats {
     resent: u64,
     errors: BTreeMap<String, u64>,
     error_traces: BTreeMap<String, Vec<SpanContext>>,
+    error_examples: BTreeMap<String, String>,
+    error_samples: BTreeMap<String, Vec<Arc<Exchange>>>,
 }
 
 /// Microseconds with 3 significant digits, growing as needed.
@@ -265,6 +278,8 @@ impl Stats {
             resent: 0,
             errors: BTreeMap::new(),
             error_traces: BTreeMap::new(),
+            error_examples: BTreeMap::new(),
+            error_samples: BTreeMap::new(),
         }
     }
 
@@ -285,7 +300,7 @@ impl Stats {
             self.step(&report.workflow_id, s);
         }
         if let Some(e) = &report.error {
-            self.count_error(e.clone(), 1, &[]);
+            self.count_error(e.clone(), 1, &[], &[]);
         }
         if let Some(t) = &report.transferred_to {
             self.workflow(t);
@@ -319,27 +334,49 @@ impl Stats {
             self.resent += u64::from(s.resent);
         }
         if let Some(e) = &s.error {
-            self.count_error(format!("{id}: {e}"), 1, s.span.as_slice());
+            let message = format!("{id}: {e}");
+            self.count_error(message, 1, s.span.as_slice(), s.failed_exchange.as_slice());
         }
-        for c in s.criteria.iter().filter(|c| !c.passed) {
+        for (i, c) in s.criteria.iter().enumerate().filter(|(_, c)| !c.passed) {
             let why = c.error.iter().map(|e| format!(" ({e})"));
             let why: String = why.collect();
             let status = s.status_code.map(|code| format!(" (status {code})"));
             let status = status.unwrap_or_default();
             let what = &c.condition;
             let message = format!("{id}: criterion failed: {what}{status}{why}");
-            self.count_error(message, 1, s.span.as_slice());
+            let samples = s.failed_exchange.as_slice();
+            let message = self.count_error(message, 1, s.span.as_slice(), samples);
+            // The message says the status already.
+            let told = c.actual.keys().all(|k| k == "$statusCode");
+            if !told && !self.error_examples.contains_key(&message) {
+                let mut s = s.clone();
+                s.hide_credentials();
+                let example = s.criteria[i].actual_text().unwrap_or_default();
+                self.error_examples.insert(message, example);
+            }
         }
     }
 
-    fn count_error(&mut self, message: String, n: u64, traces: &[SpanContext]) {
+    /// Returns the message it was counted under.
+    fn count_error(
+        &mut self,
+        message: String,
+        n: u64,
+        traces: &[SpanContext],
+        samples: &[Arc<Exchange>],
+    ) -> String {
         let full = self.errors.len() >= MAX_ERRORS && !self.errors.contains_key(&message);
         let key = if full { "other".into() } else { message };
         if !traces.is_empty() {
             let kept = self.error_traces.entry(key.clone()).or_default();
             kept.extend(traces.iter().take(MAX_TRACES - kept.len()));
         }
-        *self.errors.entry(key).or_insert(0) += n;
+        if !samples.is_empty() {
+            let kept = self.error_samples.entry(key.clone()).or_default();
+            kept.extend(samples.iter().take(MAX_SAMPLES - kept.len()).cloned());
+        }
+        *self.errors.entry(key.clone()).or_insert(0) += n;
+        key
     }
 
     fn merge(&mut self, other: Stats) {
@@ -365,7 +402,13 @@ impl Stats {
         for (message, n) in other.errors {
             let traces = other.error_traces.get(&message);
             let traces = traces.map_or(&[][..], Vec::as_slice);
-            self.count_error(message.clone(), n, traces);
+            let samples = other.error_samples.get(&message);
+            let samples = samples.map_or(&[][..], Vec::as_slice);
+            let key = self.count_error(message.clone(), n, traces, samples);
+            if let Some(example) = other.error_examples.get(&message) {
+                let example = example.clone();
+                self.error_examples.entry(key).or_insert(example);
+            }
         }
     }
 }
@@ -624,6 +667,7 @@ pub async fn run_load(
             schema_check: opts.schema_check,
             exchanges: None,
             traceparent: false,
+            keep_failed: true,
         });
     }
 
@@ -665,7 +709,7 @@ pub async fn run_load(
                 let inputs = inputs.of(w, row, n);
                 let sessions = &sessions[picked % pools];
                 let trace = tracing.as_ref().is_some_and(|t| in_share(t.share));
-                let report =
+                let mut report =
                     run_pooled(&doc, &sources, &w.id, inputs, &run_opts, trace, sessions).await;
                 let last = last_step(&report);
                 pause = last.map_or(Duration::ZERO, |(w, s)| pauses.after(w, s));
@@ -677,10 +721,11 @@ pub async fn run_load(
                     break;
                 }
                 let finished = tracing.as_ref().and_then(|t| t.finished.as_ref());
-                if let (true, Some(finished)) = (trace, finished)
-                    && finished.try_send(report).is_err()
-                {
-                    left_out.fetch_add(1, Ordering::Relaxed);
+                if let (true, Some(finished)) = (trace, finished) {
+                    report.hide_credentials();
+                    if finished.try_send(report).is_err() {
+                        left_out.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 // Lets the run end even if no step had to wait for anything.
                 tokio::task::yield_now().await;
@@ -748,7 +793,7 @@ pub async fn run_load(
             stats.iterations += unfinished;
             stats.failed += unfinished;
             let message = format!("{}: not finished {:?} after the end", w.id, opts.grace);
-            total.count_error(message, unfinished, &[]);
+            total.count_error(message, unfinished, &[], &[]);
         }
     }
     let used_up = inputs.used_up.get().copied();
@@ -804,6 +849,8 @@ pub async fn run_load(
             .collect(),
         errors: total.errors,
         error_traces: total.error_traces,
+        error_examples: total.error_examples,
+        error_samples: total.error_samples,
         traces_left_out: left_out.load(Ordering::Relaxed),
         timeline: intervals,
         workflows: total.workflows,

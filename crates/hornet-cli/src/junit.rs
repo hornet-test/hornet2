@@ -131,7 +131,7 @@ fn reason(s: &StepReport) -> String {
         .filter(|c| !c.passed)
         .map(|c| match &c.error {
             Some(e) => format!("{}: {e}", c.condition),
-            None => c.condition.clone(),
+            None => format!("{}{}", c.condition, c.actual_suffix()),
         })
         .collect();
     format!("criteria failed: {}", failed.join("; "))
@@ -190,6 +190,7 @@ mod tests {
             started: std::time::SystemTime::now(),
             timings: None,
             exchange: None,
+            failed_exchange: None,
             elapsed: std::time::Duration::ZERO,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
