@@ -15,7 +15,7 @@
 | 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit で結果を出す | v0.2 |
 | キャプチャから生成 | `hornet import har` で HAR から、`hornet record` で記録プロキシから、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | v0.3 |
 | 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | v0.4 |
-| トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
+| トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ。結果は HTML レポートでも残す | v0.5 |
 
 機能テストだけなら [Redocly Respect](https://redocly.com/docs/cli/commands/respect) で十分です。
 hornet2 は Respect で動く Arazzo をそのまま受け付け、その先の「キャプチャ」「負荷」「観測」を担います。
@@ -27,11 +27,11 @@ hornet2 は Respect で動く Arazzo をそのまま受け付け、その先の�
 
 ```bash
 target=x86_64-unknown-linux-musl   # aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
-curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.4.0/hornet-$target.tar.gz" | tar xz
+curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.5.0/hornet-$target.tar.gz" | tar xz
 ./hornet-$target/hornet --version
 ```
 
-ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.4.0 hornet-cli` で入ります。
+ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.5.0 hornet-cli` で入ります。
 変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## いま使えるもの
@@ -61,7 +61,7 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
 - OpenAPI の operationId / operationPath を解決し、パラメーター・リクエストボディを実行時式で組み立てて送信
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
 - successCriteria がないステップは、ステータスコードが OpenAPI の responses に宣言されていれば成功（Respect と同じ。宣言がなければ 2xx）
-- 応答を OpenAPI の記述と照合し、宣言にない Content-Type や、スキーマに合わない JSON ならステップを失敗にします。successCriteria があっても照合します（次のリリースから。`--no-schema-check` で止められます）
+- 応答を OpenAPI の記述と照合し、宣言にない Content-Type や、スキーマに合わない JSON ならステップを失敗にします。successCriteria があっても照合します（`--no-schema-check` で止められます）
   - スキーマにないプロパティは許します（Respect の `--allow-additional-properties` と同じ）。`--no-additional-properties` を付けると、Respect の既定と同じく失敗にします。`properties` が空か、`additionalProperties` を書いたスキーマには影響しません。`allOf` や `oneOf` だけで組み立てたスキーマも調べるので、そこは Respect より厳しくなります
   - OpenAPI 3.0 の `nullable` と 3.1 のスキーマに対応し、`writeOnly` の必須項目は応答になくてもかまいません。`format` も検査します
   - 応答とスキーマの `$ref` は、同じ文書とローカルの別ファイルをたどります。たどれないときはステップが失敗します
@@ -154,6 +154,17 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です。130 = 途中で止めた
 
+テストデータの準備と後片付けは、シェルスクリプトに書けます。`trap` に登録した後片付けは、条件を満たさなかったときも、Ctrl-C で止めたときも動き、終了コードは hornet のものが残ります。
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+trap ./cleanup.sh EXIT
+
+./seed.sh > users.csv   # 1 行目は入力名
+hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --vus 50 --duration 5m
+```
+
 `hornet record` は手元に立つ記録用のリバースプロキシです。ブラウザ・アプリ・既存のテストの接続先をプロキシに向けると、通った通信からワークフローを作ります。
 
 ```bash
@@ -208,11 +219,11 @@ Redocly Respect での実行（2.99.0 で確認）:
 ## GitHub Actions で使う
 
 リポジトリのルートが composite action になっているので、別のリポジトリから
-`uses: hornet-test/hornet2@v0.4.0` で `hornet run` を実行できます。
+`uses: hornet-test/hornet2@v0.5.0` で `hornet run` を実行できます。
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: hornet-test/hornet2@v0.4.0
+- uses: hornet-test/hornet2@v0.5.0
   with:
     file: workflows/petstore.arazzo.yaml
     workflows: |
