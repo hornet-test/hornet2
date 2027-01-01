@@ -141,6 +141,11 @@ impl Threshold {
         self.step.is_none() && self.metric == Metric::Errors
     }
 
+    /// Whether this is a limit on dropped iterations.
+    pub(crate) fn limits_dropped(&self) -> bool {
+        self.metric == Metric::Dropped
+    }
+
     /// Finds the step this threshold is about, looking first in the workflows
     /// that are run and then in those they may call.
     pub(crate) fn bind(&mut self, doc: &ArazzoDocument, run: &[&str]) -> Result<(), String> {

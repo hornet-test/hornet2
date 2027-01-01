@@ -77,9 +77,11 @@ async fn load_checked(
         thresholds: thresholds.iter().map(|t| t.parse().unwrap()).collect(),
         base_url: Some(server.uri()),
         no_proxy: true,
+        timeout: Duration::from_secs(60),
+        grace: Duration::from_secs(30),
         schema_check,
     };
-    run_load(doc, sources, vec![shop], &opts).await
+    run_load(doc, sources, vec![shop], &opts, std::future::pending()).await
 }
 
 async fn server(count: u64) -> MockServer {
@@ -126,7 +128,7 @@ async fn failed_criteria_are_counted() {
     assert_eq!(report.failed_iterations, report.iterations);
     assert_eq!(report.steps["shop/items"].failed, report.iterations);
     assert_eq!(report.steps["shop/login"].failed, 0);
-    let message = "shop/items: criterion failed: $response.body#/count == 1";
+    let message = "shop/items: criterion failed: $response.body#/count == 1 (status 200)";
     assert_eq!(report.errors[message], report.iterations);
 }
 
@@ -139,7 +141,7 @@ async fn schemas_are_checked_on_request() {
         .await
         .unwrap();
     assert_eq!(report.steps["shop/items"].failed, report.iterations);
-    let message = "shop/items: criterion failed: response body matches the schema \
+    let message = "shop/items: criterion failed: response body matches the schema (status 200) \
                    (\"next\" is a required property)";
     assert_eq!(report.errors[message], report.iterations, "{report:?}");
 }

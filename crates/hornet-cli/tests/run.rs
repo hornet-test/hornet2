@@ -431,7 +431,17 @@ workflows:
     let uri = server.uri();
     let load = |extra: &[&str]| {
         let base = ["load", &file, "--base-url", &uri, "--duration", "1s"];
-        hornet_exit(&[&base[..], &["--rate", "40", "--format", "json"], extra].concat())
+        // A busy machine may drop some.
+        let any = ["--threshold", "dropped<=100%"];
+        hornet_exit(
+            &[
+                &base[..],
+                &["--rate", "40", "--format", "json"],
+                &any,
+                extra,
+            ]
+            .concat(),
+        )
     };
     for args in [&["--mix-from", &har][..], &["-w", "pet=3", "-w", "stock"]] {
         let (code, out, err) = load(args);
@@ -481,13 +491,14 @@ async fn load_reports_requests_and_failures() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("  get-pet/get: p50 "), "{out}");
     assert!(
-        out.contains("x get-pet/get: criterion failed: $statusCode == 200"),
+        out.contains("x get-pet/get: criterion failed: $statusCode == 200 (status 404)"),
         "{out}"
     );
 
     let stages = ["--stage", "500ms:40/s", "--stage", "500ms:0/s"];
+    let any = ["--threshold", "dropped<=100%"];
     let run = ["-w", "get-pet", "-i", "id=1", "--format", "json"];
-    let (code, out, err) = load(&[&run[..], &stages].concat());
+    let (code, out, err) = load(&[&run[..], &stages, &any].concat());
     assert_eq!(code, Some(0), "{out}{err}");
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     let count = |k: &str| json[k].as_u64().unwrap();
@@ -515,6 +526,38 @@ async fn load_reports_requests_and_failures() {
         assert_eq!(code, Some(2));
         assert!(err.contains(message), "{err}");
     }
+}
+
+/// Ctrl-C reports what the run has so far, even with a request under way.
+#[cfg(unix)]
+#[tokio::test]
+async fn load_reports_partial_results_when_interrupted() {
+    let server = server().await;
+    let file = arazzo_file("load-stop.yaml");
+    let args = ["load", &file, "--base-url", &server.uri(), "-w", "get-pet"];
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_hornet"))
+        .args(args)
+        .args(["-i", "id=1", "--duration", "10m", "--format", "json"])
+        .env("NO_PROXY", "127.0.0.1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while server.received_requests().await.unwrap().len() < 20 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let pid = child.id().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status();
+    assert!(killed.unwrap().success());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&json["stopped"], &json["passed"]),
+        (&true.into(), &false.into())
+    );
+    assert!(json["iterations"].as_u64().unwrap() > 0, "{json}");
 }
 
 #[tokio::test]

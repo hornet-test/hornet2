@@ -10,6 +10,7 @@
 
 ### 修正
 
+- `hornet run`: 応答の前に接続が切れた GET・HEAD・OPTIONS・TRACE を 1 回だけ送り直します。送信の失敗には、接続拒否や証明書の誤りなどの原因を表示します
 - `hornet import har` / `hornet record`: 値が null のことも文字列のこともある項目のスキーマが、null を許していませんでした。以前のバージョンで作った OpenAPI は、スキーマ検査で失敗することがあるので作り直してください
 - OpenAPI の Path Item が別ファイルへの `$ref` のとき、その中の相対的な `$ref` を元のファイルの位置からたどります
 
