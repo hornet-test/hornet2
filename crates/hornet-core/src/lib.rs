@@ -13,6 +13,7 @@ pub mod mix;
 pub mod model;
 mod multipart;
 pub mod openapi;
+pub mod otlp;
 pub mod pointer;
 pub mod profile;
 pub mod record;

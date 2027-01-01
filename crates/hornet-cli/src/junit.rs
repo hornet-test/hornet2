@@ -201,6 +201,7 @@ mod tests {
         WorkflowReport {
             workflow_id: id.into(),
             passed,
+            trace_id: None,
             steps,
             outputs: IndexMap::new(),
             transferred_to: None,

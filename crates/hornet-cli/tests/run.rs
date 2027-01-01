@@ -1014,3 +1014,71 @@ workflows:
         assert_eq!(run(bad).0, Some(2), "{bad}");
     }
 }
+
+#[tokio::test]
+async fn sends_spans_over_otlp() {
+    let server = server().await;
+    let collector = MockServer::start().await;
+    let on = |status| {
+        Mock::given(method("POST"))
+            .and(path("/v1/traces"))
+            .respond_with(ResponseTemplate::new(status))
+    };
+    // A failure that may pass is tried again.
+    on(503).up_to_n_times(1).mount(&collector).await;
+    on(200).mount(&collector).await;
+    let file = arazzo_file("run-otlp.yaml");
+    let run = |id: &str, args: &[&str], env: &[(&str, &str)]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hornet"))
+            .args(["run", &file, "--base-url", &server.uri(), "-i", id])
+            .args(args)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.code(), err)
+    };
+    let to = collector.uri();
+    let (code, err) = run("id=2", &["--otlp-endpoint", &to], &[]);
+    assert_eq!((code, err.as_str()), (Some(1), ""));
+    let env = [
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", to.as_str()),
+        ("OTEL_EXPORTER_OTLP_HEADERS", "api-key=k1"),
+    ];
+    assert_eq!(run("id=1", &[], &env).0, Some(0));
+    run("id=1", &["--no-traceparent"], &env);
+
+    let got = collector.received_requests().await.unwrap();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[2].headers.get("api-key").unwrap(), "k1");
+    let body: serde_json::Value = got[1].body_json().unwrap();
+    let sent = &body["resourceSpans"][0];
+    let service = &sent["resource"]["attributes"][0];
+    assert_eq!(service["value"]["stringValue"], "hornet");
+    let spans = sent["scopeSpans"][0]["spans"].as_array().unwrap();
+    let names: Vec<_> = spans.iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["get-pet", "get"]);
+    assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
+    assert_eq!(
+        (&spans[0]["kind"], &spans[1]["kind"]),
+        (&1.into(), &3.into())
+    );
+    assert_eq!(spans[1]["status"]["code"], 2);
+    let id = |name: &str| spans[1][name].as_str().unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let header = requests[0].headers.get("traceparent").unwrap();
+    assert_eq!(*header, format!("00-{}-{}-01", id("traceId"), id("spanId")));
+    let attributes = spans[1]["attributes"].as_array().unwrap();
+    let status = attributes
+        .iter()
+        .find(|a| a["key"] == "http.response.status_code");
+    assert_eq!(status.unwrap()["value"]["intValue"], "404");
+
+    // The results stand when the spans do not arrive.
+    let refused = MockServer::start().await;
+    let (code, err) = run("id=1", &["--otlp-endpoint", &refused.uri()], &[]);
+    assert_eq!(code, Some(0));
+    assert!(err.contains("could not send spans"), "{err}");
+    let (code, _) = run("id=1", &["--otlp-endpoint", "localhost:4318"], &[]);
+    assert_eq!(code, Some(2));
+}

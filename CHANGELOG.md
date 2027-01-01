@@ -6,6 +6,7 @@
 
 - `hornet run`: すべてのリクエストに W3C の `traceparent` ヘッダーを付け、結果にトレース ID を出します。失敗したステップから、サービス側に残ったトレースを探せます。**これまで付いていなかったヘッダーが届くようになります。** `--no-traceparent` で止められます
 - `hornet run --html FILE`: すべてのステップとリクエスト・応答を、1 つの HTML ファイルに書き出します。認証情報は伏せます。GitHub Action では `html` で指定します
+- `hornet run --otlp-endpoint URL`: 実行結果を OpenTelemetry のスパンとして送ります。サービス側のスパンは、リクエストを送ったステップの下につながります。**環境変数 `OTEL_EXPORTER_OTLP_ENDPOINT` があれば、指定しなくても送ります**（`OTEL_TRACES_EXPORTER=none` で止められます）
 - `hornet run --trace-url URL`: 結果のトレース ID を、Jaeger などの画面へのリンクにします
 
 ### 修正

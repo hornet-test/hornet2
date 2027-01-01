@@ -3,6 +3,7 @@ mod html;
 mod import;
 mod junit;
 mod load;
+mod otlp;
 mod record;
 
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use hornet_core::{
     ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, SpanContext, WorkflowReport,
     has_errors, load_file, run_workflow, validate,
 };
+use otlp::Exporter;
 use serde::Serialize;
 
 /// hornet: run Arazzo workflows as API tests.
@@ -100,6 +102,11 @@ enum Command {
         /// results. `{spanId}` stands for the span of the request.
         #[arg(long, value_name = "URL")]
         trace_url: Option<TraceUrl>,
+        /// Also send the results as OpenTelemetry spans to this OTLP/HTTP
+        /// address, such as `http://localhost:4318`. Without it, they go where
+        /// OTEL_EXPORTER_OTLP_ENDPOINT says, if it is set.
+        #[arg(long, value_name = "URL", conflicts_with = "no_traceparent")]
+        otlp_endpoint: Option<String>,
     },
     /// Run workflows repeatedly to put load on an API.
     Load(load::LoadArgs),
@@ -173,6 +180,7 @@ struct Output {
     har: Option<PathBuf>,
     html: Option<PathBuf>,
     trace_url: Option<TraceUrl>,
+    exporter: Option<Exporter>,
 }
 
 fn parse_input(s: &str) -> Result<(String, String), String> {
@@ -267,7 +275,20 @@ fn main() -> ExitCode {
             har,
             html,
             trace_url,
+            otlp_endpoint,
         } => {
+            let exporter =
+                match Exporter::new(otlp_endpoint.as_deref(), |name| std::env::var(name).ok()) {
+                    Ok(e) => e,
+                    Err(e) if otlp_endpoint.is_none() => {
+                        eprintln!("warning: no spans are sent: {e}");
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
+                };
             let opts = RunOptions {
                 base_url,
                 // Fails only where `Client::new` would panic too.
@@ -287,6 +308,7 @@ fn main() -> ExitCode {
                 har,
                 html,
                 trace_url,
+                exporter,
             };
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
@@ -339,6 +361,12 @@ async fn run(
         },
         RunFormat::Junit => print!("{}", junit::render(&reports)),
         RunFormat::Text => {}
+    }
+    // The results stand whether or not the spans arrive.
+    if let Some(exporter) = &output.exporter
+        && let Err(e) = exporter.export(&reports).await
+    {
+        eprintln!("warning: {e}");
     }
     if let Err(e) = write_files(&output, &doc.info.title, &reports, &opts) {
         eprintln!("{e}");
