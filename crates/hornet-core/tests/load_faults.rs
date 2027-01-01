@@ -37,6 +37,7 @@ fn options(uri: String, vus: usize, target: Target, duration: Duration) -> LoadO
         assign: Assign::Iteration,
         unique: Vec::new(),
         once: Vec::new(),
+        think: Vec::new(),
         base_url: Some(uri),
         no_proxy: true,
         schema_check: SchemaCheck::Off,

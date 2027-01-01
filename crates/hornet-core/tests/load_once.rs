@@ -109,6 +109,7 @@ async fn load(
         assign,
         unique: Vec::new(),
         once: once.iter().map(|s| s.to_string()).collect(),
+        think: Vec::new(),
         base_url: Some(server.uri()),
         no_proxy: true,
         schema_check: SchemaCheck::Off,
