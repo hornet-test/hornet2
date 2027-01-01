@@ -573,6 +573,8 @@ fn load_reports_partial_results_when_interrupted() {
     for text in [
         "stopped before the end; ",
         " requests sent again after their connection closed",
+        "slowest step by p95\n",
+        "  get-pet/get (",
         "    passed only: p50 ",
         " x 200, ",
         " x 503\n",
@@ -793,6 +795,19 @@ async fn load_reads_inputs_from_a_data_file() {
     let think = ["--think-time", "1ms-2ms", "--duration", "300ms"];
     let (code, out, err) = load(&one, &think);
     assert_eq!(code, Some(0), "{out}{err}");
+    // The results over time stay out of the JSON, which has them too.
+    let json = ["--format", "json", "--duration", "300ms"];
+    let (code, out, err) = load(&one, &[&json[..], &["--interval", "100ms"]].concat());
+    assert_eq!(code, Some(0), "{out}{err}");
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let intervals = out["timeline"].as_array().unwrap().len();
+    assert!(intervals > 1, "{out}");
+    assert!(err.contains("   until       VUs  requests/s"), "{err}");
+    assert_eq!(err.matches("get-pet/get (").count(), intervals, "{err}");
+    let (code, out, err) = load(&one, &["--rate", "20", "--duration", "300ms"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("  target/s  started/s  requests/s"), "{out}");
+    assert!(out.contains("s      20.0  "), "{out}");
     let (code, _, err) = load(&one, &["--unique", "id=same"]);
     assert_eq!(code, Some(2));
     assert!(err.contains("needs a `{}`"), "{err}");

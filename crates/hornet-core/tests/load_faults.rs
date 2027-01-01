@@ -38,6 +38,8 @@ fn options(uri: String, vus: usize, target: Target, duration: Duration) -> LoadO
         unique: Vec::new(),
         once: Vec::new(),
         think: Vec::new(),
+        interval: None,
+        on_interval: None,
         base_url: Some(uri),
         no_proxy: true,
         schema_check: SchemaCheck::Off,

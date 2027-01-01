@@ -22,6 +22,7 @@ pub mod runtime;
 mod schema;
 pub mod think;
 pub mod threshold;
+mod timeline;
 pub mod validate;
 
 pub use load::{Assign, LoadOptions, LoadReport, LoadWorkflow, run_load};
@@ -35,4 +36,5 @@ pub use runtime::Runtime;
 pub use schema::SchemaCheck;
 pub use think::Think;
 pub use threshold::{Threshold, ThresholdResult};
+pub use timeline::{Interval, IntervalStep};
 pub use validate::{Code, Diagnostic, Severity, has_errors, validate};

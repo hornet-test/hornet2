@@ -10,8 +10,8 @@ use hornet_core::load::Latency;
 use hornet_core::mix::captured_mix;
 use hornet_core::profile::parse_duration;
 use hornet_core::{
-    ArazzoDocument, Assign, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Stage, Target,
-    Think, Threshold, run_load,
+    ArazzoDocument, Assign, Interval, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources,
+    Stage, Target, Think, Threshold, run_load,
 };
 
 #[derive(Args)]
@@ -79,6 +79,10 @@ pub struct LoadArgs {
     /// starts from no load.
     #[arg(long = "stage", value_name = "TIME:TARGET", conflicts_with_all = ["duration", "rate"])]
     stages: Vec<Stage>,
+    /// How often to print the results of the time since, such as `10s`. By
+    /// default a round time that makes 20 lines or fewer.
+    #[arg(long, value_parser = parse_duration, value_name = "TIME")]
+    interval: Option<Duration>,
     /// Limit to meet, such as `p95<500ms`, `errors<1%`, `rps>100` or, for one
     /// step, `login:p95<200ms` (repeatable). Metrics: p50, p95, p99, mean,
     /// max, errors, dropped, rps.
@@ -217,6 +221,12 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         unique: args.unique,
         once: args.once,
         think: args.think_time,
+        interval: args.interval,
+        on_interval: Some(match args.format {
+            LoadFormat::Text => |i| print!("{}", interval_line(i)),
+            // Progress only: the report has the same numbers.
+            LoadFormat::Json => |i| eprint!("{}", interval_line(i)),
+        }),
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
@@ -295,6 +305,37 @@ fn weights_from(
         );
     }
     Ok(mix.weights)
+}
+
+/// A line of the table of results over time, with its header before the first.
+fn interval_line(i: &Interval) -> String {
+    let mut line = String::new();
+    if i.from == 0.0 {
+        let load = if i.rate.is_some() {
+            "  target/s  started/s"
+        } else {
+            "       VUs"
+        };
+        line = format!(
+            "{:>8}{load}{:>12}{:>10}{:>10}{:>10}{:>8}  slowest step by p95\n",
+            "until", "requests/s", "p50 ms", "p95 ms", "p99 ms", "failed"
+        );
+    }
+    line += &format!("{:>7.1}s", i.to);
+    line += &match (i.rate, i.started_per_second) {
+        (Some(rate), Some(started)) => format!("{rate:>10.1}{started:>11.1}"),
+        _ => format!("{:>10.1}", i.vus.unwrap_or_default()),
+    };
+    line += &format!("{:>12.0}", i.requests_per_second);
+    match &i.latency {
+        Some(l) => line += &format!("{:>10.2}{:>10.2}{:>10.2}", l.p50, l.p95, l.p99),
+        None => line += &format!("{:>10}{:>10}{:>10}", "-", "-", "-"),
+    }
+    line += &format!("{:>8}", i.failed);
+    if let Some((id, s)) = i.slowest_step() {
+        line += &format!("  {id} ({:.2} ms)", s.latency.p95);
+    }
+    line + "\n"
 }
 
 fn print_report(r: &LoadReport) {

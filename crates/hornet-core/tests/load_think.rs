@@ -71,6 +71,8 @@ async fn load_until(
         unique: Vec::new(),
         once: Vec::new(),
         think: think.iter().map(|t| t.parse().unwrap()).collect(),
+        interval: None,
+        on_interval: None,
         base_url: Some(server.uri()),
         no_proxy: true,
         schema_check: SchemaCheck::Off,

@@ -79,6 +79,8 @@ async fn load_checked(
         unique: Vec::new(),
         once: Vec::new(),
         think: Vec::new(),
+        interval: None,
+        on_interval: None,
         base_url: Some(server.uri()),
         no_proxy: true,
         timeout: Duration::from_secs(60),
