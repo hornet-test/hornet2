@@ -8,6 +8,7 @@ use reqwest::Url;
 use serde_json::Value;
 
 use crate::encoding::percent_decode;
+use crate::multipart;
 
 use super::ImportOptions;
 use super::har::{Har, HarContent, HarPostData};
@@ -238,6 +239,37 @@ pub(crate) fn parse_entry(
     })
 }
 
+/// The fields of a form without files, or why they cannot be had.
+fn multipart_fields(
+    post: &HarPostData,
+    content_type: &str,
+) -> Result<Vec<(String, String)>, &'static str> {
+    const FILE: &str = "has a file";
+    if !multipart::is_multipart(content_type) {
+        return Err("is not a form");
+    }
+    let base64 = (post.encoding.as_deref()).is_some_and(|e| e.eq_ignore_ascii_case("base64"));
+    let body = match post.text.as_deref().filter(|t| !t.is_empty()) {
+        Some(t) if base64 => super::har::base64_decode(t).unwrap_or_default(),
+        Some(t) => t.as_bytes().to_vec(),
+        None if post.params.iter().any(|p| p.file_name.is_some()) => return Err(FILE),
+        None if !post.params.is_empty() => {
+            let fields = post.params.iter();
+            return Ok(fields.map(|p| (p.name.clone(), p.value.clone())).collect());
+        }
+        None => return Err("is missing from the capture"),
+    };
+    let parts = multipart::parse(&body, content_type).ok_or("could not be read")?;
+    if parts.iter().any(|p| p.is_file) {
+        return Err(FILE);
+    }
+    let fields = parts.into_iter().map(|p| {
+        let value = String::from_utf8(body[p.value].to_vec());
+        Ok((p.name, value.map_err(|_| "is not text")?))
+    });
+    fields.collect()
+}
+
 fn parse_request_body(
     post: Option<&HarPostData>,
     header_ct: Option<&str>,
@@ -264,10 +296,13 @@ fn parse_request_body(
     };
     let mime = base_mime(&raw_mime);
     if mime.starts_with("multipart/") {
-        return (
-            BodyKind::Omitted("multipart request body omitted".into()),
-            None,
-        );
+        return match multipart_fields(post, &raw_mime) {
+            Ok(fields) => (BodyKind::Form(fields), Some(mime)),
+            Err(why) => (
+                BodyKind::Omitted(format!("multipart request body {why}; omitted")),
+                None,
+            ),
+        };
     }
     if binary_mime(&mime) {
         return (

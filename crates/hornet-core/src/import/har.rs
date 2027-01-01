@@ -36,6 +36,9 @@ pub struct HarNameValue {
     pub name: String,
     #[serde(default)]
     pub value: String,
+    /// Only for an uploaded file in `postData.params`.
+    #[serde(default, rename = "fileName")]
+    pub file_name: Option<String>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]

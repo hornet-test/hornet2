@@ -66,6 +66,7 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
   - 応答とスキーマの `$ref` は、同じ文書とローカルの別ファイルをたどります。たどれないときはステップが失敗します
   - メッセージには場所（`/items/0/id`）と理由だけを出し、応答の値は出しません。JSON 以外の本文と応答ヘッダーは照合しません
 - 応答は 60 秒まで待ちます（`--timeout`。ステップの `timeout` が優先）
+- リクエストボディは JSON、フォーム（`application/x-www-form-urlencoded`）、`multipart/form-data` で送れます。multipart はオブジェクトの項目ごとに 1 つのパートになり、ファイルの送信には対応していません
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
 - OpenAPI の認証スキームと Path Item に書いた `$ref` は、同じ文書とローカルの別ファイルをたどります。URL の先にある別文書はたどりません
 - ワークフローに `x-cookie-jar: true`（hornet の拡張）があると、応答の Cookie をリダイレクト先と後のステップへ引き継ぎます。呼び出したワークフローとも共有します。GET・HEAD 以外のリクエストには、ブラウザと同じく `Origin` と `Sec-Fetch-Site: same-origin` も付けます（Django や Rails の CSRF 対策が確認するため。ステップで指定したヘッダーが優先）。付けなければ Cookie は引き継ぎません（Respect と同じ）
@@ -163,7 +164,7 @@ Redocly Respect での実行（2.99.0 で確認）:
 - 所有者と名前で指すリポジトリ（`/repos/alice/widgets`）は、一覧から選んだときも固定値のままにします。一覧の何番目かは、リポジトリが増えると変わるためです
 - Cookie を除いて書き出した HAR では、どの Cookie が必要だったかを判断できません。画面から値を受け取る流れがあれば `x-cookie-jar: true` を付け、警告を出します
 - 画面の値として取り出すのは `<input type="hidden">` と `<meta>` だけです。スクリプト内に埋め込まれた値は入力になります
-- multipart とバイナリのリクエストボディ、および未対応の Content-Type のボディは、理由（未対応の場合は Content-Type 名も含む）を警告して省略します
+- ファイルを含む multipart とバイナリのリクエストボディ、および未対応の Content-Type のボディは、理由（未対応の場合は Content-Type 名も含む）を警告して省略します
 - 同じ名前のクエリパラメーターはマップで表せないため、`in: querystring` のパラメーター 1 つにまとめます。このパラメーターに実行時に差し込まれる値はパーセントエンコードされません
 - 作る OpenAPI のスキーマは、記録した応答だけから推定します。記録では常に文字列だった項目が後で null になると、`hornet run` のスキーマ検査で失敗します（`--no-additional-properties` なら、記録になかった項目が増えたときも）。OpenAPI を直すか `--no-schema-check` を付けてください
 - メールアドレスやユーザー名のような個人データは秘密として扱われず、リテラルのまま残ります

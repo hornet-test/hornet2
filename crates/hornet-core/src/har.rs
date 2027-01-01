@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::encoding::{decode_cookie, encode_path_segment, percent_decode};
 use crate::import::{binary_mime, mentions_secret_key, secret_name};
+use crate::multipart;
 
 /// One request and, unless it failed, its response.
 #[derive(Debug, Clone)]
@@ -154,6 +155,12 @@ fn body(bytes: &[u8], mime: &str, mask: &mut Option<&mut Mask>) -> Value {
     if bytes.is_empty() {
         return json!({"mimeType": mime});
     }
+    if let Some(m) = mask
+        && let Some(parts) = multipart::parse(bytes, mime)
+    {
+        let masked = m.parts(bytes, parts);
+        return body(&masked, mime, &mut None);
+    }
     match std::str::from_utf8(bytes) {
         Ok(text) if !is_binary(mime) => {
             let text = match mask {
@@ -220,7 +227,9 @@ impl Mask {
                 self.header(name, value);
             }
             let mime = content_type(headers);
-            if let (false, Ok(text)) = (is_binary(mime), std::str::from_utf8(body)) {
+            if let Some(parts) = multipart::parse(body, mime) {
+                self.parts(body, parts);
+            } else if let (false, Ok(text)) = (is_binary(mime), std::str::from_utf8(body)) {
                 self.text(text, mime);
             }
         }
@@ -270,6 +279,22 @@ impl Mask {
                 (k, v)
             })
             .collect()
+    }
+
+    /// Masks the fields of a multipart form, but not its files.
+    fn parts(&mut self, body: &[u8], parts: Vec<multipart::Part>) -> Vec<u8> {
+        let (mut out, mut done) = (Vec::new(), 0);
+        for p in parts.into_iter().filter(|p| !p.is_file) {
+            let Ok(value) = std::str::from_utf8(&body[p.value.clone()]) else {
+                continue;
+            };
+            let masked = self.pairs(vec![(p.name, value.to_string())]);
+            out.extend_from_slice(&body[done..p.value.start]);
+            out.extend_from_slice(masked[0].1.as_bytes());
+            done = p.value.end;
+        }
+        out.extend_from_slice(&body[done..]);
+        out
     }
 
     fn url(&mut self, url: &mut Url) {
@@ -508,5 +533,35 @@ mod tests {
         let entry = &har["log"]["entries"][0];
         assert_eq!(entry["response"]["status"], 0);
         assert_eq!(entry["comment"], "connection refused");
+    }
+
+    #[test]
+    fn masks_the_fields_of_multipart_forms() {
+        let form = [("Content-Type", "multipart/form-data; boundary=b")];
+        let field = |name: &str, value: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+        };
+        let fields = field("user", "alice") + &field("password", "hunter2-long");
+        let text = exchange(
+            "http://a.test/x",
+            &form,
+            &(fields.clone() + "--b--\r\n"),
+            response(&[], b""),
+        );
+        let file = "--b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a\"\r\n\r\n";
+        let mut with_file = exchange("http://a.test/x", &form, "", response(&[], b""));
+        with_file.request_body =
+            [fields.as_bytes(), file.as_bytes(), b"\xff\r\n--b--\r\n"].concat();
+        let har = to_har(&[text, with_file]);
+        let post = |i: usize| har["log"]["entries"][i]["request"]["postData"].clone();
+        let sent = post(0)["text"].as_str().unwrap().to_string();
+        assert!(
+            sent.contains("alice") && !sent.contains("hunter2"),
+            "{sent}"
+        );
+        assert_eq!(post(1)["encoding"], "base64");
+        let masked = fields.replace("hunter2-long", "masked-0002");
+        let expected = [masked.as_bytes(), file.as_bytes(), b"\xff\r\n--b--\r\n"].concat();
+        assert_eq!(post(1)["text"], base64(&expected));
     }
 }

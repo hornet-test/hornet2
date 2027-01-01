@@ -8,9 +8,11 @@
 - `--no-additional-properties`: 上の照合で、スキーマにないプロパティのある応答も失敗にします（`hornet load` では `--schema-check` と一緒に使います）
 - `hornet load --schema-check`: 負荷試験でも同じ照合をします（既定ではしません）
 - `hornet run --timeout`: 応答を待つ時間の上限です。既定は 60 秒です（ステップの `timeout` が優先）。**これまでは上限なしで待っていました**
+- `multipart/form-data` のフォームを送れます。`hornet import har` / `hornet record` も、ファイルを含まないフォームなら項目を残します
 
 ### 修正
 
+- `hornet record` / `hornet run --har`: multipart のフォームに含まれるパスワードなどの項目を、HAR で伏せます
 - `hornet import har` / `hornet record`: GET で受け取るイベントストリーム（`text/event-stream`）をステップにしません。終わらない応答を待って、`hornet run` が止まったままになっていました
 - `hornet run`: 応答の前に接続が切れた GET・HEAD・OPTIONS・TRACE を 1 回だけ送り直します。送信の失敗には、接続拒否や証明書の誤りなどの原因を表示します
 - `hornet import har` / `hornet record`: 値が null のことも文字列のこともある項目のスキーマが、null を許していませんでした。以前のバージョンで作った OpenAPI は、スキーマ検査で失敗することがあるので作り直してください
