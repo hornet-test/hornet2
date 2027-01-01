@@ -618,3 +618,41 @@ workflows:
         "{entry}"
     );
 }
+
+#[tokio::test]
+async fn schema_check_can_be_turned_off() {
+    let server = MockServer::start().await;
+    let body = serde_json::json!({"id": 1, "name": ["hunter2"]});
+    Mock::given(path("/pets/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let openapi = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/run/sources/schemas.openapi.yaml")
+        .canonicalize()
+        .unwrap();
+    let src = format!(
+        r#"arazzo: 1.1.0
+info: {{ title: t, version: 1.0.0 }}
+sourceDescriptions: [{{ name: api, url: "{}" }}]
+workflows:
+  - workflowId: w
+    steps:
+      - {{ stepId: get, operationId: getPet, parameters: [{{ name: id, in: path, value: 1 }}] }}
+"#,
+        openapi.display()
+    );
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("schema-check.yaml");
+    std::fs::write(&file, src).unwrap();
+    let file = file.display().to_string();
+    let uri = server.uri();
+    let args = ["run", &file, "--base-url", &uri];
+    for format in ["text", "json", "junit"] {
+        let (ok, out, err) = hornet(&[&args[..], &["--format", format]].concat());
+        assert!(!ok, "{out}{err}");
+        assert!(out.contains("/name: value is not of type"), "{out}");
+        assert!(!out.contains("hunter2"), "{out}");
+    }
+    let (ok, out, err) = hornet(&[&args[..], &["--no-schema-check"]].concat());
+    assert!(ok, "{out}{err}");
+}
