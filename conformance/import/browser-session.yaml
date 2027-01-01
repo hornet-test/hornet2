@@ -11,7 +11,7 @@ expect:
     - {consumer: post-api-avatar, producer: post-login, output: csrf-token}
     - {consumer: get-api-orders-order-id, producer: post-login, output: csrf-token}
     - {consumer: get-api-orders-order-id, producer: post-api-orders, output: id}
-  inputs: [password, lang]
+  inputs: [email, password, lang]
   warnings_contain: [hornet extension, "(`multipart/form-data`) is missing from the capture"]
   cookieJar: true
   forbidden: [LoginPageCsrf0001, ShopPageCsrf0002, LoginPassword0003, AnonSession0001, UserSession0002]

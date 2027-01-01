@@ -3,7 +3,7 @@ har: captures/capture-rules.har
 expect:
   steps: 11
   dependencies: []
-  inputs: [password]
+  inputs: [username, password]
   skipped:
     static: 2
     redirect: 1
