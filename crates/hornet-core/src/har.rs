@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::encoding::{decode_cookie, encode_path_segment, percent_decode};
 use crate::import::{binary_mime, mentions_secret_key, secret_name};
 use crate::multipart;
+use crate::timing::Timings;
 
 /// One request and, unless it failed, its response.
 #[derive(Debug, Clone)]
@@ -25,6 +26,8 @@ pub struct Exchange {
     pub request_headers: Vec<(String, String)>,
     pub request_body: Vec<u8>,
     pub response: Option<ResponseData>,
+    /// The phases of `elapsed`, if they are known.
+    pub timings: Option<Timings>,
     /// Values known to be credentials whatever their names are.
     pub secrets: Vec<String>,
     /// Shown by HAR viewers: the step that sent the request, or an error.
@@ -176,12 +179,31 @@ fn entry(e: &Exchange, mut mask: Option<&mut Mask>) -> Value {
             "bodySize": r.body.len(),
         },
         "cache": {},
-        "timings": {"send": 0, "wait": ms, "receive": 0},
+        "timings": timings(e),
     });
     if let Some(c) = &e.comment {
         out["comment"] = mask.map_or(c.clone(), |m| m.search(c)).into();
     }
     out
+}
+
+/// HAR counts the TLS handshake as part of `connect`, and -1 stands for what
+/// did not happen. The time to send a request is part of `wait`.
+fn timings(e: &Exchange) -> Value {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let Some(t) = e.timings else {
+        return json!({"send": 0, "wait": ms(e.elapsed), "receive": 0});
+    };
+    let or_none = |d: Option<Duration>| d.map_or(-1.0, ms);
+    json!({
+        "blocked": -1,
+        "dns": or_none(t.dns),
+        "connect": or_none(t.tcp.map(|tcp| tcp + t.tls.unwrap_or_default())),
+        "ssl": or_none(t.tls),
+        "send": 0,
+        "wait": ms(t.wait.unwrap_or_default()),
+        "receive": ms(t.receive.unwrap_or_default()),
+    })
 }
 
 /// `mimeType` and `text`, with bodies that are not text as base64.
@@ -483,6 +505,7 @@ mod tests {
             request_headers: pairs(sent),
             request_body: body.into(),
             response: Some(response),
+            timings: None,
             secrets: vec!["given-secret".into()],
             comment: None,
         }

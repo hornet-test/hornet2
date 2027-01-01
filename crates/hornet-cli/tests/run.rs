@@ -87,6 +87,15 @@ async fn passing_workflow_exits_zero() {
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(json[0]["outputs"]["name"], "Rex");
     assert_eq!(json[0]["steps"][0]["statusCode"], 200);
+    let timings = &json[0]["steps"][0]["timings"];
+    for (phase, there) in [
+        ("tcp", true),
+        ("tls", false),
+        ("wait", true),
+        ("receive", true),
+    ] {
+        assert_eq!(timings[phase].is_f64(), there, "{phase}: {timings}");
+    }
 }
 
 #[tokio::test]
@@ -642,6 +651,9 @@ workflows:
     let entries = json["log"]["entries"].as_array().unwrap();
     let statuses: Vec<_> = entries.iter().map(|e| &e["response"]["status"]).collect();
     assert_eq!(statuses, [200, 503, 200]);
+    let timings = &entries[0]["timings"];
+    assert!(timings["connect"].as_f64().unwrap() >= 0.0, "{timings}");
+    assert_eq!(timings["ssl"], -1.0);
     let comment = entries[2]["comment"].as_str().unwrap();
     assert!(
         comment.starts_with("w: me (response after redirects, from"),
@@ -1003,6 +1015,8 @@ workflows:
         "<h2>sign-in</h2>",
         "&lt;script&gt;x&lt;/script&gt; masked-",
         "✗ handled",
+        "TCP connect",
+        "<i class=\"s4\"",
         &format!("href=\"{}amp;a\"", link),
     ] {
         assert!(page.contains(part), "{part} not in {page}");

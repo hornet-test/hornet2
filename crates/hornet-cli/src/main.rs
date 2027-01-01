@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
 use hornet_core::profile::parse_duration;
+use hornet_core::timing::client_builder;
 use hornet_core::{
     ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, SpanContext, WorkflowReport,
     has_errors, load_file, run_workflow, validate,
@@ -301,13 +302,18 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            let client = client_builder()
+                .and_then(|b| b.timeout(timeout).build().map_err(|e| e.to_string()));
+            let client = match client {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("failed to start: {e}");
+                    return ExitCode::from(2);
+                }
+            };
             let opts = RunOptions {
                 base_url,
-                // Fails only where `Client::new` would panic too.
-                client: reqwest::Client::builder()
-                    .timeout(timeout)
-                    .build()
-                    .expect("the HTTP client starts"),
+                client,
                 no_proxy: false,
                 timeout: Some(timeout),
                 schema_check: schema_check(!no_schema_check, no_additional_properties),

@@ -132,6 +132,7 @@ impl Proxy {
                 request_headers: pairs(&headers),
                 request_body: Vec::new(),
                 response: None,
+                timings: None,
                 secrets: Vec::new(),
                 comment: None,
             });

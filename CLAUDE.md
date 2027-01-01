@@ -15,7 +15,7 @@ crates/hornet-core/   library: model, loader, validate, expr (runtime expression
                       import (HAR -> Arazzo/OpenAPI, dependency inference),
                       har (writing HAR, masking), record (recording proxy),
                       load (repeated runs), profile (stages), mix (captured ratios),
-                      threshold, trace (traceparent), otlp (runs as OpenTelemetry spans)
+                      threshold, trace (traceparent), timing (phases of a request), otlp (runs as OpenTelemetry spans)
 crates/hornet-cli/    the `hornet` binary (clap): validate, run, load, import har, record
 conformance/          spec cases shared by tests; see conformance/README.md
                       (import/ holds labelled HAR captures, accuracy/
