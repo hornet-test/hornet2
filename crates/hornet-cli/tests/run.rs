@@ -393,6 +393,42 @@ async fn string_typed_inputs_keep_cli_text_verbatim() {
 }
 
 #[tokio::test]
+async fn load_reports_requests_and_failures() {
+    let server = server().await;
+    let file = arazzo_file("load.yaml");
+    let uri = server.uri();
+    let load = |extra: &[&str]| {
+        let mut args = vec!["load", &file, "--base-url", &uri, "--duration", "1"];
+        args.extend(extra);
+        hornet_exit(&args)
+    };
+    let ok = ["-w", "get-pet", "-i", "id=1", "--vus", "2", "--rate", "20"];
+    let (code, out, err) = load(&[&ok[..], &["--format", "json"]].concat());
+    assert_eq!(code, Some(0), "{out}{err}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(json["failedIterations"], 0);
+    assert_eq!(json["requests"], json["iterations"]);
+
+    let (code, out, _) = load(&["-w", "get-pet", "-i", "id=2", "--vus", "1", "--rate", "5"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("  get-pet/get: p50 "), "{out}");
+    assert!(
+        out.contains("x get-pet/get: criterion failed: $statusCode == 200"),
+        "{out}"
+    );
+
+    for (args, message) in [
+        (vec!["-w", "nope"], "no workflow with workflowId `nope`"),
+        (vec!["-w", "get-pet", "--vus", "0"], "at least one VU"),
+        (vec!["-w", "get-pet", "--rate", "0"], "greater than zero"),
+    ] {
+        let (code, _, err) = load(&args);
+        assert_eq!(code, Some(2));
+        assert!(err.contains(message), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn writes_a_har_that_hides_credentials_and_imports_again() {
     let server = MockServer::start().await;
     let on = |verb: &str, at: &str, response: ResponseTemplate| {

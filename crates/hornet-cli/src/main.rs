@@ -1,5 +1,6 @@
 mod import;
 mod junit;
+mod load;
 mod record;
 
 use std::path::PathBuf;
@@ -71,6 +72,8 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         har: Option<PathBuf>,
     },
+    /// Run a workflow repeatedly to put load on an API.
+    Load(load::LoadArgs),
 }
 
 #[derive(Subcommand)]
@@ -132,6 +135,7 @@ fn main() -> ExitCode {
             format,
             strict,
         } => run_validate(&files, format, strict),
+        Command::Load(args) => load::run(args),
         Command::Import { command } => match command {
             ImportCommand::Har {
                 file,
@@ -182,36 +186,19 @@ async fn run(
     junit_file: Option<PathBuf>,
     har_file: Option<PathBuf>,
 ) -> ExitCode {
-    let doc = match load_file(file) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{}: error: {e}", file.display());
-            return ExitCode::from(2);
-        }
-    };
-    let diagnostics = validate(&doc);
-    if has_errors(&diagnostics) {
-        for d in &diagnostics {
-            eprintln!("{}: {d}", file.display());
-        }
-        return ExitCode::from(2);
-    }
     let opts = RunOptions {
         base_url,
         client: reqwest::Client::new(),
         no_proxy: false,
         exchanges: har_file.is_some().then(Default::default),
     };
-    let base_dir = file.parent().unwrap_or(std::path::Path::new("."));
-    let (mut sources, errors) = Sources::load_files(&doc, base_dir);
-    if let Err(e) = fetch_remote(&doc, &mut sources, &opts.client).await {
-        eprintln!("{e}");
-        return ExitCode::from(2);
-    }
-    if let Some(e) = errors.first() {
-        eprintln!("{e}");
-        return ExitCode::from(2);
-    }
+    let (doc, sources) = match open(file, &opts.client).await {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
 
     let ids: Vec<&str> = if workflows.is_empty() {
         doc.workflows
@@ -258,6 +245,29 @@ async fn run(
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Loads and validates an Arazzo file and the sources it describes.
+async fn open(
+    file: &std::path::Path,
+    client: &reqwest::Client,
+) -> Result<(ArazzoDocument, Sources), String> {
+    let doc = load_file(file).map_err(|e| format!("{}: error: {e}", file.display()))?;
+    let diagnostics = validate(&doc);
+    if has_errors(&diagnostics) {
+        let lines: Vec<String> = diagnostics
+            .iter()
+            .map(|d| format!("{}: {d}", file.display()))
+            .collect();
+        return Err(lines.join("\n"));
+    }
+    let base_dir = file.parent().unwrap_or(std::path::Path::new("."));
+    let (mut sources, errors) = Sources::load_files(&doc, base_dir);
+    fetch_remote(&doc, &mut sources, client).await?;
+    match errors.first() {
+        Some(e) => Err(e.to_string()),
+        None => Ok((doc, sources)),
     }
 }
 

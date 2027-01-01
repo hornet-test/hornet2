@@ -7,6 +7,7 @@ pub mod expr;
 pub mod har;
 pub(crate) mod html;
 pub mod import;
+pub mod load;
 pub mod loader;
 pub mod model;
 pub mod openapi;
@@ -18,6 +19,7 @@ pub mod run;
 pub mod runtime;
 pub mod validate;
 
+pub use load::{LoadOptions, LoadReport, run_load};
 pub use loader::{LoadError, load_file, parse_str};
 pub use model::ArazzoDocument;
 pub use openapi::{Operation, ResolveError, Sources};
