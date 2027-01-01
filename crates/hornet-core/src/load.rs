@@ -25,7 +25,7 @@ use tokio::time::MissedTickBehavior;
 use crate::think::{Pauses, Think};
 use crate::threshold::{Threshold, ThresholdResult, find_step};
 use crate::timeline::{Interval, Timeline, default_interval};
-use crate::timing::client_builder;
+use crate::timing::{PhaseTimes, Phases, client_builder};
 use crate::trace::{SpanContext, in_share};
 
 /// A workflow to put load on with.
@@ -133,6 +133,8 @@ pub struct StepStats {
     /// or slower. Absent when none passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passed_latency: Option<Latency>,
+    /// Where the time of the requests went.
+    pub phases: Phases,
     /// The slowest of the requests that were traced, slowest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub slowest_traces: Vec<TracedRequest>,
@@ -186,6 +188,8 @@ pub struct LoadReport {
     /// Like [`StepStats::passed_latency`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passed_latency: Option<Latency>,
+    /// Where the time of the requests went.
+    pub phases: Phases,
     /// Results of the steps that sent requests, by `workflowId/stepId`.
     pub steps: IndexMap<String, StepStats>,
     /// Failure messages and how often each occurred.
@@ -212,6 +216,7 @@ const SHARDS: usize = 16;
 struct StepTimes {
     passed: Histogram<u64>,
     failed: Histogram<u64>,
+    phases: PhaseTimes,
     status_codes: BTreeMap<u16, u64>,
     slowest_traces: Vec<TracedRequest>,
 }
@@ -221,6 +226,7 @@ impl StepTimes {
         StepTimes {
             passed: histogram(),
             failed: histogram(),
+            phases: PhaseTimes::default(),
             status_codes: BTreeMap::new(),
             slowest_traces: Vec::new(),
         }
@@ -300,6 +306,9 @@ impl Stats {
             };
             // Unlike `saturating_record`, this makes room for longer times.
             times.record(us).expect("a histogram that grows");
+            if let Some(t) = &s.timings {
+                step.phases.record(t);
+            }
             if let Some(code) = s.status_code {
                 *step.status_codes.entry(code).or_insert(0) += 1;
             }
@@ -345,6 +354,7 @@ impl Stats {
             let step = self.steps.entry(id).or_insert_with(StepTimes::new);
             step.passed += times.passed;
             step.failed += times.failed;
+            step.phases.add(&times.phases);
             for (code, n) in times.status_codes {
                 *step.status_codes.entry(code).or_insert(0) += n;
             }
@@ -749,7 +759,9 @@ pub async fn run_load(
     let iterations = total.workflows.values().map(|w| w.iterations).sum();
     let interrupted_iterations = total.workflows.values().map(|w| w.interrupted).sum();
     let (mut passed, mut failed) = (histogram(), histogram());
+    let mut phases = PhaseTimes::default();
     for step in total.steps.values() {
+        phases.add(&step.phases);
         passed += &step.passed;
         failed += &step.failed;
     }
@@ -773,6 +785,7 @@ pub async fn run_load(
         requests_per_second: requests as f64 / seconds,
         latency: all_latency,
         passed_latency,
+        phases: phases.stats(),
         steps: total
             .steps
             .into_iter()
@@ -783,6 +796,7 @@ pub async fn run_load(
                     status_codes: times.status_codes,
                     latency,
                     passed_latency,
+                    phases: times.phases.stats(),
                     slowest_traces: times.slowest_traces,
                 };
                 (id, stats)

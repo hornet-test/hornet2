@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use hdrhistogram::Histogram;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use rustls::client::danger::ServerCertVerifier;
 use rustls::client::{
@@ -24,6 +25,7 @@ use rustls::{ClientConfig, NamedGroup};
 use serde::{Serialize, Serializer};
 use tower::{Layer, Service};
 
+use crate::load::{Latency, latency};
 use crate::run::lock;
 
 /// The phases of a request, one after the other. The first three are there
@@ -68,6 +70,98 @@ impl Timings {
     /// The phases in the order of [`Self::NAMES`].
     pub fn phases(&self) -> [Option<Duration>; 5] {
         [self.dns, self.tcp, self.tls, self.wait, self.receive]
+    }
+
+    pub(crate) fn map(&self, f: impl Fn(Duration) -> Duration) -> Timings {
+        let [dns, tcp, tls, wait, receive] = self.phases().map(|phase| phase.map(&f));
+        Timings {
+            dns,
+            tcp,
+            tls,
+            wait,
+            receive,
+        }
+    }
+
+    /// Adds the phases of another request.
+    pub(crate) fn add(&mut self, other: &Timings) {
+        for (sum, took) in [
+            (&mut self.dns, other.dns),
+            (&mut self.tcp, other.tcp),
+            (&mut self.tls, other.tls),
+            (&mut self.wait, other.wait),
+            (&mut self.receive, other.receive),
+        ] {
+            if let Some(took) = took {
+                *sum = Some(sum.unwrap_or_default() + took);
+            }
+        }
+    }
+}
+
+/// How long the phases of many requests took, each over the requests that had
+/// it: the `count` of `tcp` is how many opened a connection.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Phases {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<Latency>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<Latency>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Latency>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<Latency>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receive: Option<Latency>,
+}
+
+impl Phases {
+    /// The phases in the order of [`Timings::NAMES`].
+    pub fn all(&self) -> [Option<&Latency>; 5] {
+        [&self.dns, &self.tcp, &self.tls, &self.wait, &self.receive].map(Option::as_ref)
+    }
+}
+
+/// Microseconds with 2 significant digits, growing as needed. That keeps it
+/// small, because there are many.
+pub(crate) fn small_histogram() -> Histogram<u64> {
+    let mut h = Histogram::new_with_bounds(1, 1_000_000, 2).expect("valid bounds");
+    h.auto(true);
+    h
+}
+
+/// Collects [`Phases`]; there is no histogram for a phase no request had.
+#[derive(Default)]
+pub(crate) struct PhaseTimes([Option<Histogram<u64>>; 5]);
+
+impl PhaseTimes {
+    pub(crate) fn record(&mut self, t: &Timings) {
+        for (times, took) in self.0.iter_mut().zip(t.phases()) {
+            if let Some(took) = took {
+                let us = (took.as_micros() as u64).max(1);
+                let times = times.get_or_insert_with(small_histogram);
+                times.record(us).expect("a histogram that grows");
+            }
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: &PhaseTimes) {
+        for (times, more) in self.0.iter_mut().zip(&other.0) {
+            if let Some(more) = more {
+                *times.get_or_insert_with(small_histogram) += more;
+            }
+        }
+    }
+
+    pub(crate) fn stats(&self) -> Phases {
+        let [dns, tcp, tls, wait, receive] = self.0.each_ref().map(|h| h.as_ref().map(latency));
+        Phases {
+            dns,
+            tcp,
+            tls,
+            wait,
+            receive,
+        }
     }
 }
 
@@ -115,15 +209,12 @@ impl Drop for Connected {
         let tcp = c.tls.unwrap_or(now) - c.started;
         let tcp = tcp.saturating_sub(c.dns.unwrap_or_default());
         let tls = c.tls.map(|started| now - started);
-        let add = |sum: &mut Option<Duration>, took: Option<Duration>| {
-            if let Some(took) = took {
-                *sum = Some(sum.unwrap_or_default() + took);
-            }
-        };
-        let mut all = lock(request);
-        add(&mut all.dns, c.dns);
-        add(&mut all.tcp, Some(tcp));
-        add(&mut all.tls, tls);
+        lock(request).add(&Timings {
+            dns: c.dns,
+            tcp: Some(tcp),
+            tls,
+            ..Timings::default()
+        });
     }
 }
 

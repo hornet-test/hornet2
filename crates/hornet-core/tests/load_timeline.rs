@@ -98,6 +98,20 @@ async fn intervals_show_when_it_slowed_and_add_up() {
     let started: u64 = t.iter().map(|i| i.started_iterations).sum();
     assert_eq!(started, report.iterations);
 
+    // Every phase adds its part to the mean latency. What is left is what
+    // hornet does with the response.
+    for i in t.iter().filter(|i| i.requests > 0) {
+        let phases = i.mean_phases.unwrap();
+        let sum: Duration = phases.phases().into_iter().flatten().sum();
+        let (sum, mean) = (sum.as_secs_f64() * 1000.0, i.latency.as_ref().unwrap().mean);
+        assert!(sum > mean * 0.8 && sum < mean * 1.02, "{sum} {mean}");
+    }
+    let phases = &report.phases;
+    assert_eq!(phases.wait.as_ref().unwrap().count, report.requests);
+    let opened = phases.tcp.as_ref().unwrap().count;
+    assert!((2..report.requests).contains(&opened), "{phases:?}");
+    assert!(phases.tls.is_none());
+
     let p50 = |i: usize| t[i].latency.as_ref().unwrap().p50;
     assert!(p50(0) < 100.0 && p50(t.len() - 1) >= 148.0, "{t:?}");
     let (id, slowest) = t[0].slowest_step().unwrap();

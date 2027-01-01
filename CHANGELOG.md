@@ -10,6 +10,7 @@
 - `hornet load --trace-sample-rate 1%`: 一部の反復に `traceparent` を付け、失敗したリクエストと遅いリクエストのトレース ID を出します。`--trace-url` と `--otlp-endpoint` も使えます
 - `hornet run --otlp-endpoint URL`: 実行結果を OpenTelemetry のスパンとして送ります。サービス側のスパンは、リクエストを送ったステップの下につながります。**環境変数 `OTEL_EXPORTER_OTLP_ENDPOINT` があれば、指定しなくても送ります**（`OTEL_TRACES_EXPORTER=none` で止められます）
 - `hornet run`: 応答時間を DNS・TCP・TLS・応答待ち・受信に分けて、HTML・JSON・HAR に出します
+- `hornet load`: 同じ内訳を、全体・ステップごと・時間ごとに集計します
 - `hornet run --trace-url URL`: 結果のトレース ID を、Jaeger などの画面へのリンクにします
 
 ### 修正
