@@ -83,15 +83,46 @@ impl CookieStore for SessionJar {
     }
 }
 
-/// Sessions that runs following one another can share, so that a repeated
-/// workflow starts without cookies but on connections that are already open.
+/// What runs following one another can share, so that a repeated workflow
+/// starts without cookies but on connections that are already open.
 #[derive(Default)]
 pub(crate) struct SessionPool {
     idle: Mutex<Vec<Session>>,
     used: Mutex<Vec<Session>>,
+    /// Steps, as `workflowId/stepId`, that later runs do not repeat, such as a
+    /// login. With any, cookies are kept too, until a run fails.
+    once: Vec<String>,
+    done: Mutex<IndexMap<String, Done>>,
+}
+
+/// What a step that is not repeated leaves to later runs.
+#[derive(Clone)]
+struct Done {
+    outputs: IndexMap<String, Value>,
+    /// The workflow the step called.
+    workflow: Option<(String, WorkflowValues)>,
+    /// The step that came next.
+    next: usize,
 }
 
 impl SessionPool {
+    pub(crate) fn with_once(once: Vec<String>) -> Self {
+        SessionPool {
+            once,
+            ..SessionPool::default()
+        }
+    }
+
+    /// The name of a step that is not to be repeated.
+    fn once(&self, workflow: &Workflow, step: &Step) -> Option<&String> {
+        let mut once = self.once.iter();
+        once.find(|path| {
+            path.strip_prefix(workflow.workflow_id.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+                == Some(step.step_id.as_str())
+        })
+    }
+
     fn start(&self, opts: &RunOptions) -> Result<Session, String> {
         let idle = lock(&self.idle).pop();
         let session = match idle {
@@ -102,12 +133,17 @@ impl SessionPool {
         Ok(session)
     }
 
-    /// Ends the sessions started so far.
-    fn reset(&self) {
+    /// Makes the sessions of a run ready for the next one.
+    fn reset(&self, passed: bool) {
         let mut used = lock(&self.used);
-        for s in used.iter() {
-            s.jar.clear();
+        if self.once.is_empty() || !passed {
+            for s in used.iter() {
+                s.jar.clear();
+            }
+            lock(&self.done).clear();
         }
+        // The next run takes them from the end, in the same order.
+        used.reverse();
         lock(&self.idle).append(&mut used);
     }
 }
@@ -203,7 +239,7 @@ pub async fn run_workflow(
 }
 
 /// Like [`run_workflow`], taking the sessions it needs from `sessions` and
-/// ending them afterwards. A pool must not be used by two runs at once.
+/// giving them back afterwards. A pool must not be used by two runs at once.
 pub(crate) async fn run_pooled(
     doc: &ArazzoDocument,
     sources: &Sources,
@@ -221,7 +257,7 @@ pub(crate) async fn run_pooled(
     let report = ctx
         .workflow(workflow_id.to_string(), inputs, Scope::default())
         .await;
-    sessions.reset();
+    sessions.reset(report.passed);
     report
 }
 
@@ -307,14 +343,27 @@ impl<'a> Ctx<'a> {
                 ..Runtime::default()
             };
             let mut index = 0;
+            let mut runs = 0;
             let mut retries: IndexMap<usize, u64> = IndexMap::new();
             let passed = loop {
                 let Some(step) = workflow.steps.get(index) else {
                     break true;
                 };
-                if report.steps.len() >= MAX_STEP_RUNS {
+                // Counts steps that are not repeated too, so that `goto` loops
+                // made of them end.
+                runs += 1;
+                if runs > MAX_STEP_RUNS {
                     report.error = Some(format!("stopped after {MAX_STEP_RUNS} step runs"));
                     return report;
+                }
+                let once = self.sessions.once(workflow, step);
+                if let Some(path) = once
+                    && let Some(done) = lock(&self.sessions.done).get(path).cloned()
+                {
+                    rt.steps.insert(step.step_id.clone(), done.outputs);
+                    rt.workflows.extend(done.workflow);
+                    index = done.next;
+                    continue;
                 }
                 let sr = self.step(workflow, step, &mut rt, &scope).await;
                 let passed = sr.passed;
@@ -326,6 +375,16 @@ impl<'a> Ctx<'a> {
                         return report;
                     }
                 };
+                if let (Some(path), Next::Step(next), true) = (once, &next, passed) {
+                    let called = step.workflow_id.as_ref();
+                    let called = called.and_then(|id| rt.workflows.get_key_value(id));
+                    let done = Done {
+                        outputs: rt.steps[&step.step_id].clone(),
+                        workflow: called.map(|(id, v)| (id.clone(), v.clone())),
+                        next: *next,
+                    };
+                    lock(&self.sessions.done).insert(path.clone(), done);
+                }
                 match next {
                     Next::Step(i) => index = i,
                     Next::End { passed } => break passed,

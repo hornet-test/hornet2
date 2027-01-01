@@ -19,7 +19,7 @@ use crate::openapi::Sources;
 use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
 use crate::schema::SchemaCheck;
-use crate::threshold::{Threshold, ThresholdResult};
+use crate::threshold::{Threshold, ThresholdResult, find_step};
 
 /// A workflow to put load on with.
 #[derive(Debug, Clone)]
@@ -66,6 +66,10 @@ pub struct LoadOptions {
     /// Inputs that differ in every iteration and every run: a name and a text
     /// in which `{}` stands for the part that differs.
     pub unique: Vec<(String, String)>,
+    /// Steps, as `stepId` or `workflowId/stepId`, that each VU runs only the
+    /// first time, such as a login. Later iterations use their outputs and the
+    /// cookies so far. After a failed iteration the VU starts afresh.
+    pub once: Vec<String>,
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
@@ -468,6 +472,15 @@ pub async fn run_load(
     for t in &mut thresholds {
         t.bind(&doc, &ids)?;
     }
+    let once: Vec<String> = opts
+        .once
+        .iter()
+        .map(|step| find_step(&doc, &ids, step))
+        .collect::<Result<_, _>>()
+        .map_err(|why| format!("step to run once: {why}"))?;
+    if !once.is_empty() && inputs.rows > 1 && opts.assign != Assign::Vu {
+        return Err("steps can run once only when each VU keeps its row of data".into());
+    }
     let workflows = Arc::new(workflows);
     let doc = Arc::new(doc);
     let sources = Arc::new(sources);
@@ -502,9 +515,13 @@ pub async fn run_load(
     for (vu, run_opts) in clients.into_iter().enumerate() {
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
         let (schedule, picker, inputs) = (schedule.clone(), picker.clone(), inputs.clone());
-        let (workflows, begun) = (workflows.clone(), begun.clone());
+        let (workflows, begun, once) = (workflows.clone(), begun.clone(), once.clone());
         vus.spawn(async move {
-            let sessions = SessionPool::default();
+            // Workflows that stay logged in must not share their cookies.
+            let pools = if once.is_empty() { 1 } else { workflows.len() };
+            let sessions: Vec<SessionPool> = (0..pools)
+                .map(|_| SessionPool::with_once(once.clone()))
+                .collect();
             while schedule.wait(vu).await {
                 let Some((row, n)) = inputs.next(vu, started) else {
                     break;
@@ -513,11 +530,14 @@ pub async fn run_load(
                 let w = &workflows[picked];
                 begun[picked].fetch_add(1, Ordering::Relaxed);
                 let inputs = inputs.of(w, row, n);
-                let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, &sessions).await;
+                let sessions = &sessions[picked % pools];
+                let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, sessions).await;
                 shards[vu % SHARDS]
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .add(&report);
+                // Lets the run end even if no step had to wait for anything.
+                tokio::task::yield_now().await;
             }
         });
     }
