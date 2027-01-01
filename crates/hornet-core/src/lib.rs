@@ -17,6 +17,7 @@ mod refs;
 pub mod respect;
 pub mod run;
 pub mod runtime;
+pub mod threshold;
 pub mod validate;
 
 pub use load::{LoadOptions, LoadReport, run_load};
@@ -25,4 +26,5 @@ pub use model::ArazzoDocument;
 pub use openapi::{Operation, ResolveError, Sources};
 pub use run::{RunOptions, StepReport, WorkflowReport, run_workflow};
 pub use runtime::Runtime;
+pub use threshold::{Threshold, ThresholdResult};
 pub use validate::{Code, Diagnostic, Severity, has_errors, validate};

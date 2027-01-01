@@ -76,12 +76,14 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
 ```bash
 hornet load my-workflows.arazzo.yaml -w checkout --vus 50 --duration 30
 hornet load my-workflows.arazzo.yaml -w checkout --vus 200 --rate 100 --format json
+hornet load my-workflows.arazzo.yaml -w checkout --rate 100 --threshold 'p95<500ms' --threshold 'errors<1%'
 ```
 
 - `hornet run` と同じ処理でワークフローを繰り返し実行し、リクエスト数、失敗した反復の数、ステップごとの p50 / p95 / p99 を出します
 - `--rate` は 1 秒に始めるワークフローの数です。空いている VU がなく始められなかった分は dropped として数えます
 - 接続は VU ごとに使い回し、Cookie は反復ごとに空にします
-- 失敗した反復があれば終了コードは 1 です。閾値による合否と段階的な増減はまだありません
+- `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
+- 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です
 
 `hornet record` は手元に立つ記録用のリバースプロキシです。ブラウザ・アプリ・既存のテストの接続先をプロキシに向けると、通った通信からワークフローを作ります。
 

@@ -417,7 +417,19 @@ async fn load_reports_requests_and_failures() {
         "{out}"
     );
 
+    let base = ["-w", "get-pet", "-i", "id=1", "--rate", "5", "--threshold"];
+    let (code, out, _) = load(&[&base[..], &["get:p95<30s"]].concat());
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("✓ get:p95<30s (was "), "{out}");
+    let (code, out, _) = load(&[&base[..], &["p95<0ms"]].concat());
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("✗ p95<0ms (was "), "{out}");
+
     for (args, message) in [
+        (
+            vec!["-w", "get-pet", "--threshold", "p95<5"],
+            "needs a unit",
+        ),
         (vec!["-w", "nope"], "no workflow with workflowId `nope`"),
         (vec!["-w", "get-pet", "--vus", "0"], "at least one VU"),
         (vec!["-w", "get-pet", "--rate", "0"], "greater than zero"),

@@ -25,6 +25,15 @@ workflows:
 ";
 
 async fn load(server: &MockServer, vus: usize, rate: Option<f64>) -> LoadReport {
+    load_with(server, vus, rate, &[]).await.unwrap()
+}
+
+async fn load_with(
+    server: &MockServer,
+    vus: usize,
+    rate: Option<f64>,
+    thresholds: &[&str],
+) -> Result<LoadReport, String> {
     let doc = parse_str(DOC).unwrap();
     let mut sources = Sources::new();
     sources.insert(
@@ -38,12 +47,11 @@ async fn load(server: &MockServer, vus: usize, rate: Option<f64>) -> LoadReport 
         vus,
         duration: Duration::from_millis(500),
         rate,
+        thresholds: thresholds.iter().map(|t| t.parse().unwrap()).collect(),
         base_url: Some(server.uri()),
         no_proxy: true,
     };
-    run_load(doc, sources, "shop", json!({"user": "ann"}), &opts)
-        .await
-        .unwrap()
+    run_load(doc, sources, "shop", json!({"user": "ann"}), &opts).await
 }
 
 async fn server(count: u64) -> MockServer {
@@ -100,4 +108,39 @@ async fn rate_limits_iteration_starts() {
     let report = load(&server, 5, Some(20.0)).await;
     assert_eq!(report.iterations + report.dropped_iterations, 10);
     assert!(report.iterations >= 5, "{report:?}");
+}
+
+#[tokio::test]
+async fn thresholds_decide_whether_a_run_passes() {
+    let good = server(1).await;
+    let limits = [
+        "p95<30s",
+        "items:max<30s",
+        "errors<=0%",
+        "rps>0",
+        "dropped<1%",
+    ];
+    let report = load_with(&good, 1, None, &limits).await.unwrap();
+    assert!(report.passed, "{report:?}");
+    let report = load_with(&good, 1, None, &["p95<30s", "p50<0ms"])
+        .await
+        .unwrap();
+    let met: Vec<bool> = report.thresholds.iter().map(|t| t.passed).collect();
+    assert_eq!((report.passed, met), (false, vec![true, false]));
+    let e = load_with(&good, 1, None, &["nope:p95<1s"])
+        .await
+        .unwrap_err();
+    assert!(e.contains("no step `nope`"), "{e}");
+
+    // A failing step: allowed only when a threshold on errors says so.
+    let bad = server(2).await;
+    for (limits, passed) in [
+        (vec!["p95<30s"], false),
+        (vec!["login:errors<1%"], false),
+        (vec!["errors<=100%"], true),
+        (vec!["errors<=100%", "items:errors<1%"], false),
+    ] {
+        let report = load_with(&bad, 1, None, &limits).await.unwrap();
+        assert_eq!(report.passed, passed, "{limits:?}");
+    }
 }
