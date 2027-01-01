@@ -39,7 +39,8 @@ One workflow run per file: an Arazzo description (`arazzo`), the workflow
 and inputs to run, the HTTP exchanges a mock server answers (`exchanges`,
 each request must arrive exactly once) and the expected result: whether the
 workflow passed, which steps passed (their last run), optionally the order
-in which steps ran (`attempts`, to check retries and jumps), text that a failed
+in which steps ran (`attempts`, to check retries and jumps), the `traces` whose ids steps must
+report, text that a failed
 step must report (`reasons`), and the workflow outputs. Responses are checked
 against the OpenAPI schemas; with `noAdditionalProperties: true` they may have no
 undeclared properties. Exchanges with the same request are answered in order. An input whose

@@ -833,3 +833,30 @@ fn run_gives_up_on_a_response_that_does_not_end() {
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(out.contains("timed out"), "{out}{err}");
 }
+
+#[tokio::test]
+async fn requests_carry_a_trace_that_failures_name() {
+    let server = server().await;
+    let file = arazzo_file("run-trace.yaml");
+    let base = server.uri();
+    let args = ["run", &file, "--base-url", &base, "-i"];
+    let (_, json, _) = hornet(&[&args[..], &["id=1", "--format", "json"]].concat());
+    let (ok, text, _) = hornet(&[&args[..], &["id=2"]].concat());
+    assert!(!ok);
+    hornet(&[&args[..], &["id=1", "--no-traceparent"]].concat());
+
+    let requests = server.received_requests().await.unwrap();
+    let sent: Vec<Option<&str>> = requests
+        .iter()
+        .map(|r| r.headers.get("traceparent").map(|v| v.to_str().unwrap()))
+        .collect();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let step = &json[0]["steps"][0];
+    let id = |name: &str| step[name].as_str().unwrap();
+    let expected = format!("00-{}-{}-01", id("traceId"), id("spanId"));
+    assert_eq!(sent[0], Some(expected.as_str()));
+    let failed = sent[1].unwrap().split('-').nth(1).unwrap();
+    assert!(text.contains(&format!("trace: {failed}")), "{text}");
+    assert_ne!(failed, id("traceId"));
+    assert_eq!(sent[2], None);
+}

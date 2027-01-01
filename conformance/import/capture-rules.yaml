@@ -11,3 +11,4 @@ expect:
     - no matching captured entry
   forbidden:
     - form-pass-123456
+    - 4bf92f3577b34da6a3ce929d0e0e4736 # tracing headers are not the client's own

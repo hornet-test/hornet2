@@ -24,6 +24,7 @@ mod schema;
 pub mod think;
 pub mod threshold;
 mod timeline;
+mod trace;
 pub mod validate;
 
 pub use load::{Assign, LoadOptions, LoadReport, LoadWorkflow, run_load};
@@ -38,4 +39,5 @@ pub use schema::SchemaCheck;
 pub use think::Think;
 pub use threshold::{Threshold, ThresholdResult};
 pub use timeline::{Interval, IntervalStep};
+pub use trace::{SpanContext, SpanId, TraceId};
 pub use validate::{Code, Diagnostic, Severity, has_errors, validate};

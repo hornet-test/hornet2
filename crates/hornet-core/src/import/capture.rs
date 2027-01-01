@@ -17,6 +17,8 @@ const STATIC_MIME: &str = "text/css text/javascript application/javascript appli
 const STATIC_EXT: &str = "png jpg jpeg gif webp svg ico bmp avif tif tiff woff woff2 ttf otf eot css js mjs map html htm xhtml mp4 webm mp3 wav ogg m4a flac avi mov mkv wasm";
 const BINARY_MIME: &str = "application/octet-stream application/pdf application/zip application/gzip application/x-gzip application/x-tar application/x-7z-compressed application/wasm application/x-protobuf application/protobuf application/msgpack application/x-msgpack application/cbor";
 const EVENT_STREAM: &str = "text/event-stream";
+/// Headers that tracing tools add to every request.
+const TRACE_HEADERS: &str = "traceparent tracestate baggage sentry-trace uber-trace-id x-amzn-trace-id x-cloud-trace-context b3 x-b3-traceid x-b3-spanid x-b3-parentspanid x-b3-sampled x-b3-flags x-datadog-trace-id x-datadog-parent-id x-datadog-origin x-datadog-sampling-priority";
 const DROP_HEADERS: &str = "host connection keep-alive proxy-authenticate proxy-authorization proxy-connection te trailer transfer-encoding upgrade content-length content-encoding accept-encoding accept-language user-agent referer origin dnt upgrade-insecure-requests cache-control pragma priority expect http2-settings cookie content-type";
 
 #[derive(Clone)]
@@ -146,6 +148,7 @@ fn drop_header(name: &str) -> bool {
         || n.starts_with("sec-")
         || (n.starts_with("if-") && n != "if-match")
         || in_words(DROP_HEADERS, &n)
+        || in_words(TRACE_HEADERS, &n)
 }
 
 fn parse_form(text: &str) -> Vec<(String, String)> {
