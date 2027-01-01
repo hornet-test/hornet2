@@ -47,6 +47,8 @@ details.step > summary {
 }
 details.step > summary::-webkit-details-marker { display: none; }
 details.step > summary:hover { background: var(--code); }
+.sample summary { padding: 5px 0; cursor: pointer; }
+.sample summary:hover { background: var(--code); }
 .body { padding: 0 0 12px 20px; }
 .ms { text-align: right; font-variant-numeric: tabular-nums; }
 .track { height: 10px; }

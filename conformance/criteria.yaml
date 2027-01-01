@@ -33,7 +33,7 @@ runtime:
 cases:
   # simple: comparisons
   - { condition: "$statusCode == 200", pass: true }
-  - { condition: "$statusCode != 200", pass: false }
+  - { condition: "$statusCode != 200", pass: false, actual: { $statusCode: 200 } }
   - { condition: "$statusCode >= 200 && $statusCode < 300", pass: true }
   - { condition: "$statusCode == 404 || $statusCode == 200", pass: true }
   - { condition: "!($statusCode == 500)", pass: true }
@@ -54,7 +54,7 @@ cases:
   - { condition: "$response.header.X-Rate-Limit > 99", pass: true }
   - { condition: "$response.header.X-Rate-Limit == 100", pass: true }
   # simple: null only equals null
-  - { condition: "$response.body.next > 0", pass: false }
+  - { condition: "$response.body.next > 0", pass: false, actual: { $response.body.next: null } }
   - { condition: "null == null", pass: true }
   # simple: other runtime sources
   - { condition: "$steps.login.outputs.userId == 42", pass: true }
@@ -66,7 +66,7 @@ cases:
   - { context: $statusCode, condition: '^2\d{2}$', type: regex, pass: true }
   - { context: $response.header.Content-Type, condition: '^application/json', type: regex, pass: true }
   - { context: '$response.body#/data/0/status', condition: '^({$inputs.statusPattern})$', type: regex, pass: true }
-  - { context: '$response.body#/missing', condition: '.*', type: regex, pass: false }
+  - { context: '$response.body#/missing', condition: '.*', type: regex, pass: false, actual: { '$response.body#/missing': null } }
   - { context: $statusCode, condition: '(', type: regex, pass: false, error: true }
   # jsonpath (RFC 9535): passes on a non-empty nodelist
   - { context: $response.body, condition: '$.data[*]', type: jsonpath, pass: true }
@@ -81,3 +81,15 @@ cases:
     pass: true
   # xpath is not supported yet: it fails with an error instead of passing
   - { context: $response.body, condition: '/root', type: xpath, pass: false, error: true }
+  # `actual`: what the expressions that decided on a failed condition read
+  - condition: "$response.body#/count > $inputs.threshold && $response.body.data[1].name == 'Rex'"
+    pass: false
+    actual: { "$response.body.data[1].name": Tom }
+  - condition: "$response.body#/count > 5 || $steps.login.outputs.userId == 7"
+    pass: false
+    actual: { $response.body#/count: 3, $steps.login.outputs.userId: 42 }
+  - { condition: "!($response.body.status == 'available')", pass: false, actual: { $response.body.status: Available } }
+  - { context: $response.body#/status, condition: '^sold$', type: regex, pass: false, actual: { $response.body#/status: Available } }
+  - { context: $response.body#/data/1, condition: '$.data[?@.id > 5]', type: jsonpath, pass: false, actual: { $response.body#/data/1: { id: 2, name: Tom, status: sold, tags: [] } } }
+  # a credential is not shown
+  - { condition: "$steps.login.outputs.token == 'other'", pass: false, actual: { $steps.login.outputs.token: "***" } }

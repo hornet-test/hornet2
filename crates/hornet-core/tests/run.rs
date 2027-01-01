@@ -120,6 +120,7 @@ async fn run_case(file: &Path) -> Result<(), String> {
         },
         exchanges: None,
         traceparent: true,
+        keep_failed: false,
     };
     let mut inputs = case.inputs.unwrap_or(Value::Object(Default::default()));
     if let Some(map) = inputs.as_object_mut() {

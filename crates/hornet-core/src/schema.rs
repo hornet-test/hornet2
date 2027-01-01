@@ -68,10 +68,8 @@ pub(crate) fn check(
     // Without a content type, a body that is JSON is checked as JSON.
     let content_type = header.unwrap_or("application/json");
     let check = prepared(sources, op, status, content_type, mode);
-    let result = |condition: String, error: Option<String>| CriterionResult {
-        condition,
-        passed: error.is_none(),
-        error,
+    let result = |condition: String, error: Option<String>| {
+        CriterionResult::new(condition, error.is_none(), error)
     };
     let validator = match &*check {
         Check::OtherType(declared) if header.is_some() => {

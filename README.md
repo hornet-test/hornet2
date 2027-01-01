@@ -65,7 +65,7 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
   - スキーマにないプロパティは許します（Respect の `--allow-additional-properties` と同じ）。`--no-additional-properties` を付けると、Respect の既定と同じく失敗にします。`properties` が空か、`additionalProperties` を書いたスキーマには影響しません。`allOf` や `oneOf` だけで組み立てたスキーマも調べるので、そこは Respect より厳しくなります
   - OpenAPI 3.0 の `nullable` と 3.1 のスキーマに対応し、`writeOnly` の必須項目は応答になくてもかまいません。`format` も検査します
   - 応答とスキーマの `$ref` は、同じ文書とローカルの別ファイルをたどります。たどれないときはステップが失敗します
-  - メッセージには場所（`/items/0/id`）と理由だけを出し、応答の値は出しません。JSON 以外の本文と応答ヘッダーは照合しません
+  - メッセージには場所（`/items/0/id`）と理由だけを出し、応答の値は入れません。JSON 以外の本文と応答ヘッダーは照合しません
 - 応答は 60 秒まで待ちます（`--timeout`。ステップの `timeout` が優先）
 - リクエストボディは JSON、フォーム（`application/x-www-form-urlencoded`）、`multipart/form-data` で送れます。multipart はオブジェクトの項目ごとに 1 つのパートになり、ファイルの送信には対応していません
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
@@ -79,9 +79,13 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
   - 一般的な設定では、このヘッダーの付いたリクエストをサービスが必ず記録します。`--no-traceparent` で付けないようにできます。ステップで指定した `traceparent` があれば、それをそのまま送ります
   - `hornet load` は、割合を指定したときだけ付けます（下の `--trace-sample-rate`）
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）
+- 失敗したステップには、条件の中の式が実際に何だったか（`$response.body#/total < 100 ($response.body#/total was 120)`）と、応答の本文の先頭（10 行まで）を出します
+  - 名前から認証情報とわかる値と、リクエストで送った認証情報は伏せます。それ以外の値は伏せないので、個人情報を返す API では、ログを見られる範囲に気をつけてください
+  - 実際の値は、JSON（`criteria` の `actual`）、JUnit、HTML、OpenTelemetry のスパンにも入ります。本文は、標準出力の形式が `text` のときだけ出します
 - `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。ワークフローごとに、各ステップの開始と長さ、判定、送ったリクエストと応答を並べ、失敗の原因になったステップは開いた状態で出します。スクリプトも外部ファイルも使わないので、CI の成果物としてそのまま開けます
   - 秘密の値は `--har` と同じ規則で伏せます。outputs も、秘密らしい名前の値は伏せます。秘密らしい名前のない個人データは残るので、渡す相手に注意してください
   - 20,000 文字を超える本文は途中までです（全体は `--har` にあります）
+  - 失敗したステップには、同じリクエストを送り直す `curl` のコマンドを載せます。認証情報は `$MASKED_0001` のような環境変数になるので、自分の値を入れてから実行します
 - 応答時間を、DNS の問い合わせ、TCP 接続、TLS ハンドシェイク、応答待ち、本文の受信に分けて出します。HTML では時間軸の色で、`--format json` ではステップの `timings`（`dns`・`tcp`・`tls`・`wait`・`receive`、ミリ秒）で、HAR では `timings` で見られます
   - 接続を使い回したリクエストには、DNS・TCP・TLS の値がありません。リダイレクトをたどったときは合計です
   - リクエストの送信にかかった時間は `wait` に入ります。プロキシを通すときは、プロキシへの接続が `tcp` に入ります
@@ -140,6 +144,8 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
   - `--format json` では、全体と各ステップの `phases` に段階ごとの p50・p95・p99 が、`timeline` の `meanPhases` に平均の内訳が入ります
   - DNS・TCP・TLS の値は、接続を開いたリクエストだけの集計です。`meanPhases` は全リクエストでならした値なので、足すと平均の応答時間とほぼ同じになります
 - `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。応答時間・負荷・リクエスト数・失敗の推移のグラフと、条件の合否、失敗の原因、ステップごとの表が入ります。標準出力の形式は変わりません
+  - 失敗の原因ごとに、リクエストと応答の見本を 3 件まで載せます。`hornet run` と同じように、認証情報を伏せ、送り直す `curl` のコマンドを付けます。応答の本文は 64 KB までです
+- 表示には、失敗の原因ごとに、条件の中の式の実際の値と、応答の本文の先頭を 1 件ずつ出します。JSON では値が `errorExamples` に入ります
 - `--trace-sample-rate 1%` で、その割合の反復のリクエストに `traceparent` を付け、サービスにトレースを記録させます。反復 1 回が 1 つのトレースです。失敗の原因ごと（3 件まで）と、ステップごとの最も遅いリクエスト（3 件まで）のトレース ID を、結果と HTML に出します
   - 指定しなければ付けません。残りの反復にも付けないので、何を記録するかはサービス側の設定のままです
   - 選ばれなかった反復の失敗や遅いリクエストには、トレース ID がありません

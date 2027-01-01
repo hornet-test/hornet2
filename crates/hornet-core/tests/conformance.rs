@@ -121,6 +121,8 @@ struct CriteriaCase {
     pass: bool,
     #[serde(default)]
     error: bool,
+    /// Checked only where it is given, and always empty without a failure.
+    actual: Option<indexmap::IndexMap<String, serde_json::Value>>,
 }
 
 #[test]
@@ -134,6 +136,14 @@ fn criteria_cases() {
     let mut failures = Vec::new();
     for case in &cases.cases {
         let result = hornet_core::criteria::evaluate(&case.criterion, &cases.runtime);
+        if result.passed && !result.actual.is_empty()
+            || case.actual.as_ref().is_some_and(|a| *a != result.actual)
+        {
+            failures.push(format!(
+                "{:?}: expected actual {:?}, got {:?}",
+                case.criterion.condition, case.actual, result.actual
+            ));
+        }
         if result.passed != case.pass || result.error.is_some() != case.error {
             failures.push(format!(
                 "{:?} ({}): expected pass={} error={}, got pass={} error={:?}",

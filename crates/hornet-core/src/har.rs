@@ -58,7 +58,7 @@ pub struct Masker(Mask);
 
 impl Masker {
     /// Knows the credentials in `exchanges`.
-    pub fn new(exchanges: &[Exchange]) -> Self {
+    pub fn new<'e>(exchanges: impl IntoIterator<Item = &'e Exchange>) -> Self {
         let mut mask = Mask::default();
         for e in exchanges {
             mask.learn(e);
@@ -85,10 +85,37 @@ impl Masker {
         value
     }
 
+    /// A value to show in a message: masked and, if it is long, cut.
+    pub(crate) fn shown(&mut self, value: &Value) -> Value {
+        let value = self.value("", value);
+        let text = match &value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        match text.char_indices().nth(MAX_SHOWN) {
+            Some((end, _)) => format!("{}…", &text[..end]).into(),
+            None => value,
+        }
+    }
+
     /// Text without the credentials known so far.
     pub fn text(&self, text: &str) -> String {
         self.0.search(text)
     }
+}
+
+/// Longer values say little more in a message.
+const MAX_SHOWN: usize = 200;
+
+/// Whether names in a runtime expression say that it reads a credential.
+pub(crate) fn reads_secret(expression: &str) -> bool {
+    // Names of steps and workflows say nothing about their outputs.
+    let path = [".outputs.", ".inputs."]
+        .iter()
+        .find_map(|field| expression.split_once(field))
+        .map_or(expression, |(_, path)| path);
+    path.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-'))
+        .any(|n| is_secret(n) || n.to_ascii_lowercase().contains("cookie"))
 }
 
 fn document(exchanges: &[Exchange], mut mask: Option<&mut Mask>) -> Value {

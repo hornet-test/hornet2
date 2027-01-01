@@ -167,7 +167,7 @@ fn why(s: &StepReport) -> String {
     for c in s.criteria.iter().filter(|c| !c.passed) {
         why.push(match &c.error {
             Some(e) => format!("{}: {e}", c.condition),
-            None => format!("criterion failed: {}", c.condition),
+            None => format!("criterion failed: {}{}", c.condition, c.actual_suffix()),
         });
     }
     if let Some(w) = s.workflow.as_ref().filter(|w| !w.passed) {
