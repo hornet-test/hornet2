@@ -30,6 +30,9 @@ pub struct ImportOptions {
     pub origins: Vec<String>,
     pub workflow_id: Option<String>,
     pub openapi: Option<OpenApiSource>,
+    /// Keeps every HTML page view as a step, not only those that a later
+    /// request depends on.
+    pub keep_pages: bool,
     pub output_stem: String,
 }
 

@@ -1,0 +1,15 @@
+# The same browser session with `--keep-pages`: `/about`, which nothing depends
+# on, stays as a step too, while the style sheet is still left out.
+har: captures/browser-session.har
+keepPages: true
+expect:
+  steps: 6
+  dependencies:
+    - {consumer: post-login, producer: get-root, output: csrf}
+    - {consumer: post-api-orders, producer: post-login, output: csrf-token}
+    - {consumer: post-api-avatar, producer: post-login, output: csrf-token}
+    - {consumer: get-api-orders-order-id, producer: post-login, output: csrf-token}
+    - {consumer: get-api-orders-order-id, producer: post-api-orders, output: id}
+  inputs: [password, lang]
+  cookieJar: true
+  skipped: {redirect: 2, static: 1}

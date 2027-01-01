@@ -30,6 +30,9 @@ pub struct Args {
     /// Workflow id to use.
     #[arg(long, requires = "output")]
     workflow_id: Option<String>,
+    /// Keep every HTML page view as a step, for example to load test them.
+    #[arg(long, requires = "output")]
+    keep_pages: bool,
     /// Overwrite existing output files.
     #[arg(long)]
     force: bool,
@@ -119,6 +122,7 @@ pub fn run(args: Args) -> ExitCode {
                 openapi: args.openapi.as_deref(),
                 origins: Vec::new(),
                 workflow_id: args.workflow_id.clone(),
+                keep_pages: args.keep_pages,
                 force: args.force,
             },
         );

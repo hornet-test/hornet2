@@ -30,6 +30,7 @@ pub struct Options<'a> {
     pub openapi: Option<&'a Path>,
     pub origins: Vec<String>,
     pub workflow_id: Option<String>,
+    pub keep_pages: bool,
     pub force: bool,
 }
 
@@ -64,6 +65,7 @@ pub fn write(har: &Har, file: &Path, opts: &Options) -> ExitCode {
         openapi,
         origins,
         workflow_id,
+        keep_pages,
         force,
     } = opts;
     let fail = |msg: String| {
@@ -113,6 +115,7 @@ pub fn write(har: &Har, file: &Path, opts: &Options) -> ExitCode {
             origins: origins.clone(),
             workflow_id: workflow_id.clone(),
             openapi: openapi_source.clone(),
+            keep_pages: *keep_pages,
             output_stem: stem.clone(),
         };
         let result = match import_har(har, &opts) {

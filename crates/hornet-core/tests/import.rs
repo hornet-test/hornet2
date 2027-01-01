@@ -22,6 +22,8 @@ mod import_cases {
         origins: Vec<String>,
         openapi: Option<String>,
         workflow_id: Option<String>,
+        #[serde(default)]
+        keep_pages: bool,
         expect: Expect,
     }
     #[derive(Deserialize)]
@@ -119,6 +121,7 @@ mod import_cases {
                 origins: case.origins.clone(),
                 workflow_id: case.workflow_id.clone(),
                 openapi,
+                keep_pages: case.keep_pages,
                 output_stem: "out".into(),
             };
             let r = match import_har(&har, &opts) {
@@ -253,6 +256,7 @@ mod import_cases {
         });
         let opts = ImportOptions {
             origins: Vec::new(),
+            keep_pages: false,
             workflow_id: None,
             openapi,
             output_stem: "out".into(),

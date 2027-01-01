@@ -108,6 +108,9 @@ enum ImportCommand {
         /// Workflow id to use.
         #[arg(long)]
         workflow_id: Option<String>,
+        /// Keep every HTML page view as a step, for example to load test them.
+        #[arg(long)]
+        keep_pages: bool,
         /// Overwrite existing output files.
         #[arg(long)]
         force: bool,
@@ -185,6 +188,7 @@ fn main() -> ExitCode {
                 openapi,
                 origin,
                 workflow_id,
+                keep_pages,
                 force,
             } => import::run(
                 &file,
@@ -193,6 +197,7 @@ fn main() -> ExitCode {
                     openapi: openapi.as_deref(),
                     origins: origin,
                     workflow_id,
+                    keep_pages,
                     force,
                 },
             ),
