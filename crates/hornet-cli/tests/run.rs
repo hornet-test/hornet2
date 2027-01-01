@@ -781,6 +781,15 @@ async fn load_reads_inputs_from_a_data_file() {
         assert_eq!(code, Some(2), "{name}");
         assert!(err.contains(message), "{err}");
     }
+    let (code, out, err) = load(
+        &one,
+        &["--once", "get", "--data-per", "vu", "--duration", "200ms"],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("  2 requests, "), "{out}");
+    let (code, _, err) = load(&one, &["--once", "get"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("needs --data-per vu"), "{err}");
     let (code, _, err) = load(&one, &["--unique", "id=same"]);
     assert_eq!(code, Some(2));
     assert!(err.contains("needs a `{}`"), "{err}");

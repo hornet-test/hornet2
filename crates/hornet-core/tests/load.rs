@@ -77,6 +77,7 @@ async fn load_checked(
         thresholds: thresholds.iter().map(|t| t.parse().unwrap()).collect(),
         assign: Assign::Iteration,
         unique: Vec::new(),
+        once: Vec::new(),
         base_url: Some(server.uri()),
         no_proxy: true,
         timeout: Duration::from_secs(60),

@@ -42,6 +42,11 @@ pub struct LoadArgs {
     /// `email=user-{}@example.com` (repeatable).
     #[arg(long, value_name = "NAME=TEXT", value_parser = parse_unique)]
     unique: Vec<(String, String)>,
+    /// Step that each virtual user runs only the first time, such as a login
+    /// (repeatable). Later iterations use its outputs and keep the cookies.
+    /// After a failed iteration the user runs it again.
+    #[arg(long, value_name = "STEP")]
+    once: Vec<String>,
     /// Send every request to this base URL instead of the OpenAPI servers.
     #[arg(long)]
     base_url: Option<String>,
@@ -154,6 +159,9 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         Some(file) => weights_from(file, &doc, &sources, &args.workflows)?,
         None => weights(&doc, &args.workflows)?,
     };
+    if args.data.is_some() && !args.once.is_empty() && !matches!(args.data_per, DataPer::Vu) {
+        return Err("--once with --data needs --data-per vu, so that a user stays the same".into());
+    }
     let rows = args.data.as_deref().map(crate::data::read).transpose()?;
     let ids: Vec<&str> = weights.iter().map(|(id, _)| id.as_str()).collect();
     for name in crate::data::undeclared(&doc, &ids, rows.as_ref(), &args.unique) {
@@ -199,6 +207,7 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
             DataPer::Once => Assign::Once,
         },
         unique: args.unique,
+        once: args.once,
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),

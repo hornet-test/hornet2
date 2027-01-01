@@ -65,6 +65,33 @@ pub struct ThresholdResult {
     pub unit: &'static str,
 }
 
+/// The `workflowId/stepId` of a step given like that or by its `stepId`,
+/// looking first in the workflows that are run and then in the others.
+pub(crate) fn find_step(doc: &ArazzoDocument, run: &[&str], step: &str) -> Result<String, String> {
+    let found = |in_run: bool| -> Vec<String> {
+        doc.workflows
+            .iter()
+            .filter(|w| !in_run || run.contains(&w.workflow_id.as_str()))
+            .flat_map(|w| w.steps.iter().map(|s| (&w.workflow_id, &s.step_id)))
+            .map(|(w, s)| (format!("{w}/{s}"), s))
+            .filter(|(path, s)| path == step || *s == step)
+            .map(|(path, _)| path)
+            .collect()
+    };
+    let mut paths = found(true);
+    if paths.is_empty() {
+        paths = found(false);
+    }
+    match paths.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!("no step `{step}`")),
+        many => Err(format!(
+            "`{step}` could be any of {}; write one of these",
+            many.join(", ")
+        )),
+    }
+}
+
 impl Metric {
     fn unit(self) -> &'static str {
         match self {
@@ -146,38 +173,14 @@ impl Threshold {
         self.metric == Metric::Dropped
     }
 
-    /// Finds the step this threshold is about, looking first in the workflows
-    /// that are run and then in those they may call.
+    /// Finds the step this threshold is about.
     pub(crate) fn bind(&mut self, doc: &ArazzoDocument, run: &[&str]) -> Result<(), String> {
         let Some(step) = &self.step else {
             return Ok(());
         };
-        let found = |in_run: bool| -> Vec<String> {
-            doc.workflows
-                .iter()
-                .filter(|w| !in_run || run.contains(&w.workflow_id.as_str()))
-                .flat_map(|w| w.steps.iter().map(|s| (&w.workflow_id, &s.step_id)))
-                .map(|(w, s)| (format!("{w}/{s}"), s))
-                .filter(|(path, s)| path == step || *s == step)
-                .map(|(path, _)| path)
-                .collect()
-        };
-        let mut paths = found(true);
-        if paths.is_empty() {
-            paths = found(false);
-        }
-        let fail = |why: String| Err(format!("threshold `{}`: {why}", self.text));
-        match paths.as_slice() {
-            [one] => {
-                self.step = Some(one.clone());
-                Ok(())
-            }
-            [] => fail(format!("no step `{step}`")),
-            many => fail(format!(
-                "`{step}` could be any of {}; write one of these",
-                many.join(", ")
-            )),
-        }
+        let found = find_step(doc, run, step);
+        self.step = Some(found.map_err(|why| format!("threshold `{}`: {why}", self.text))?);
+        Ok(())
     }
 
     pub(crate) fn check(&self, report: &LoadReport) -> ThresholdResult {

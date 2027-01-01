@@ -85,7 +85,7 @@ hornet load my-workflows.arazzo.yaml -w checkout --vus 200 --rate 100 --format j
 hornet load my-workflows.arazzo.yaml -w checkout --rate 100 --threshold 'p95<500ms' --threshold 'errors<1%'
 hornet load my-workflows.arazzo.yaml -w browse=9 -w checkout=1 --rate 100
 hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
-hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50
+hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50 --once login
 hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.com'
 ```
 
@@ -102,6 +102,10 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
   - `--data-per iteration`（既定）は反復ごとに次の行を使い、最後まで使うと先頭へ戻ります。`vu` は VU ごとに 1 行を使い続けます。`once` は各行を 1 回だけ使い、行がなくなると試験を終えます
 - `--unique 'email=user-{}@example.com'` で、会員登録のように重複できない入力を作ります。`{}` は反復ごと、実行ごとに違う英数字になります。値は文字列です
 - 接続は VU ごとに使い回し、Cookie は反復ごとに空にします
+- `--once login` で、ログインなどのステップを VU ごとに初回だけ実行します（繰り返し可。`checkout/login` の形でも指定できます）。2 回目からはそのステップの outputs を使い、Cookie も空にせず引き継ぎます
+  - 反復が失敗すると、その VU は次の反復でログインからやり直します。トークンの期限が切れても続けられます
+  - `--data` と使うときは `--data-per vu` が必要です。`--unique` の値は初回だけのステップに渡したものも次の反復で変わるので、後のステップでは入力ではなく outputs を使ってください
+  - `-w` で混ぜるときは、ワークフローごとにログインします。`--mix-from` の比率は、初回だけのステップも毎回実行するものとして決めます
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です。130 = 途中で止めた
 
