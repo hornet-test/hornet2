@@ -382,3 +382,102 @@ fn from_3_0(mut schema: Map<String, Value>) -> Value {
     // reference it is the usual way to write "this or null".
     json!({"anyOf": [{"type": "null"}, schema]})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::StepTarget;
+    use crate::runtime::ReceivedBody;
+
+    /// Checks a 200 response of an operation that declares `content`: `None`
+    /// when nothing was checked, else the error, empty when it matches.
+    fn run(content: Value, content_type: Option<&str>, body: &str) -> Option<String> {
+        let mut sources = Sources::new();
+        let composed = json!({"type": "object", "required": ["a", "secret"], "allOf": [
+            {"properties": {"secret": {"allOf": [{"type": "string"}, {"writeOnly": true}]}}},
+        ]});
+        sources.insert(
+            "api",
+            json!({
+                "openapi": "3.1.0",
+                "paths": {"/t": {"get": {"operationId": "t", "responses": {"200": {"content": content}}}}},
+                "components": {"schemas": {"Composed": composed}},
+            }),
+        );
+        let op = sources.resolve(StepTarget::OperationId("t")).unwrap();
+        let mut response = MessageData {
+            received: ReceivedBody::new(body.into()),
+            ..MessageData::default()
+        };
+        if let Some(t) = content_type {
+            response.headers.insert("Content-Type".into(), t.into());
+        }
+        let first = check(&sources, &op, 200, &response);
+        assert_eq!(first, check(&sources, &op, 200, &response), "kept check");
+        first.map(|r| r.error.unwrap_or_default())
+    }
+
+    fn json_body(schema: Value, body: &str) -> String {
+        let content = json!({"application/json": {"schema": schema}});
+        run(content, Some("application/json"), body).expect("a check")
+    }
+
+    #[test]
+    fn checks_a_body_without_content_type_only_as_json() {
+        let object = json!({"application/json": {"schema": {"type": "object"}}});
+        assert_eq!(run(object.clone(), None, "{}").unwrap(), "");
+        assert!(run(object.clone(), None, "[]").unwrap().contains("object"));
+        assert_eq!(run(object.clone(), None, "plain"), None);
+        assert_eq!(run(object, None, ""), None);
+        assert_eq!(run(json!({"text/html": {}}), None, "{}"), None);
+    }
+
+    #[test]
+    fn picks_the_most_specific_media_type() {
+        let content = json!({
+            "*/*": {"schema": false},
+            "application/*": {"schema": {"type": "array"}},
+            "application/json; v=2": {"schema": {"type": "string"}},
+        });
+        let run = |t, body| run(content.clone(), Some(t), body);
+        assert_eq!(run("application/json;V=2", "\"a\"").unwrap(), "");
+        assert_eq!(run("application/hal+json", "[]").unwrap(), "");
+        assert_eq!(run("text/plain", "anything"), None);
+    }
+
+    #[test]
+    fn explains_what_it_cannot_check() {
+        assert_eq!(json_body(json!({}), ""), "the body is empty");
+        for reference in [
+            "https://example.com/s.yaml",
+            "other.yaml#/a",
+            "#/nope",
+            "#anchor",
+        ] {
+            let error = json_body(json!({"$ref": reference}), "{}");
+            let expected = format!("cannot follow $ref `{reference}`");
+            assert!(error.contains(&expected), "{error}");
+        }
+        let error = json_body(json!({"type": "objct"}), "{}");
+        assert!(error.starts_with("the schema cannot be used"), "{error}");
+    }
+
+    #[test]
+    fn lists_a_few_differences() {
+        let items = json!({"items": {"type": "integer", "format": "int32"}});
+        let error = json_body(items.clone(), r#"["a", "b", "c", "d", "e", "f", "g"]"#);
+        assert!(error.ends_with("; and 2 more"), "{error}");
+        let error = json_body(items, "[1, 3000000000]");
+        assert!(
+            error.starts_with("/1: ") && error.contains("int32"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn finds_write_only_properties_in_composed_schemas() {
+        let schema = json!({"$ref": "#/components/schemas/Composed"});
+        assert_eq!(json_body(schema.clone(), r#"{"a": 1}"#), "");
+        assert!(json_body(schema, "{}").contains("\"a\" is a required"));
+    }
+}
