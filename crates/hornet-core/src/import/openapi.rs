@@ -292,92 +292,96 @@ fn merge_content(map: &mut IndexMap<String, Value>, ct: String, schema: Value) {
     }
 }
 
+/// A schema that accepts what `a` and `b` accept.
 fn merge_schema(a: &Value, b: &Value) -> Value {
-    let empty = |v: &Value| v.as_object().is_some_and(Map::is_empty);
-    if empty(a) {
-        return b.clone();
-    } else if empty(b) {
-        return a.clone();
+    let mut types = types(a);
+    types.extend(self::types(b));
+    if types.contains(&"number") {
+        types.retain(|t| *t != "integer");
     }
-    let (ta, tb) = (
-        a.get("type").and_then(Value::as_str),
-        b.get("type").and_then(Value::as_str),
+    let mut seen = HashSet::new();
+    types.retain(|t| seen.insert(*t));
+    let mut out = Map::new();
+    out.insert(
+        "type".into(),
+        match types.as_slice() {
+            [one] => json!(one),
+            all => json!(all),
+        },
     );
-    if ta == Some("object") && tb == Some("object") {
-        let mut props = Map::new();
-        for src in [a, b] {
-            for (k, v) in src
-                .get("properties")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-            {
-                let merged = props
-                    .get(k)
-                    .map_or_else(|| v.clone(), |e| merge_schema(e, v));
-                props.insert(k.clone(), merged);
-            }
-        }
-        return json!({"type": "object", "properties": props});
+    let mut props = Map::new();
+    for (k, v) in [a, b]
+        .iter()
+        .filter_map(|s| s.get("properties")?.as_object())
+        .flatten()
+    {
+        let merged = props
+            .get(k)
+            .map_or_else(|| v.clone(), |e| merge_schema(e, v));
+        props.insert(k.clone(), merged);
     }
-    if ta == Some("array") && tb == Some("array") {
-        let empty = json!({});
-        let items = merge_schema(
-            a.get("items").unwrap_or(&empty),
-            b.get("items").unwrap_or(&empty),
-        );
-        return if items == empty {
-            json!({"type": "array"})
-        } else {
-            json!({"type": "array", "items": items})
-        };
+    if types.contains(&"object") {
+        out.insert("properties".into(), props.into());
     }
-    if ta == tb {
-        return a.clone();
+    match (a.get("items"), b.get("items")) {
+        (Some(x), Some(y)) => out.insert("items".into(), merge_schema(x, y)),
+        (Some(x), None) | (None, Some(x)) => out.insert("items".into(), x.clone()),
+        (None, None) => None,
+    };
+    Value::Object(out)
+}
+
+fn types(schema: &Value) -> Vec<&str> {
+    match schema.get("type") {
+        Some(Value::String(t)) => vec![t],
+        Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
     }
-    if matches!(
-        (ta, tb),
-        (Some("integer"), Some("number")) | (Some("number"), Some("integer"))
-    ) {
-        return json!({"type": "number"});
+}
+
+/// Leaves open the type of values that were null each time: what they are
+/// otherwise is unknown.
+fn open_nulls(schema: &Value) -> Value {
+    if types(schema) == ["null"] {
+        return json!({});
     }
-    json!({})
+    let mut out = schema.clone();
+    if let Some(props) = out.get_mut("properties").and_then(Value::as_object_mut) {
+        props.values_mut().for_each(|p| *p = open_nulls(p));
+    }
+    if let Some(items) = out.get_mut("items") {
+        *items = open_nulls(items);
+    }
+    out
 }
 
 /// Whether `value` already satisfies `schema`; used to skip rebuilding and
 /// merging the schema of every item in large homogeneous arrays.
 fn schema_fits(value: &Value, schema: &Value) -> bool {
-    let ty = schema.get("type").and_then(Value::as_str);
+    let has = |t: &str| match schema.get("type") {
+        Some(Value::Array(all)) => all.iter().any(|a| a == t),
+        one => one.is_some_and(|o| o == t),
+    };
     match value {
         Value::Object(map) => {
-            if ty != Some("object") {
-                return false;
-            }
-            let Some(props) = schema.get("properties").and_then(Value::as_object) else {
-                return map.is_empty();
-            };
-            map.len() == props.len()
-                && map
-                    .iter()
-                    .all(|(key, val)| props.get(key).is_some_and(|s| schema_fits(val, s)))
+            let props = schema.get("properties").and_then(Value::as_object);
+            has("object")
+                && map.iter().all(|(key, val)| {
+                    let prop = props.and_then(|p| p.get(key));
+                    prop.is_some_and(|s| schema_fits(val, s))
+                })
         }
         Value::Array(items) => {
-            if ty != Some("array") {
-                return false;
-            }
-            match schema.get("items") {
-                Some(item_schema) => items.iter().all(|item| schema_fits(item, item_schema)),
-                None => items.is_empty(),
-            }
+            has("array")
+                && items.iter().all(|item| {
+                    let of = schema.get("items");
+                    of.is_some_and(|s| schema_fits(item, s))
+                })
         }
-        Value::String(_) => ty == Some("string"),
-        Value::Bool(_) => ty == Some("boolean"),
-        Value::Number(number) => match ty {
-            Some("integer") => number.is_i64() || number.is_u64(),
-            Some("number") => true,
-            _ => false,
-        },
-        Value::Null => schema.as_object().is_some_and(Map::is_empty),
+        Value::String(_) => has("string"),
+        Value::Bool(_) => has("boolean"),
+        Value::Number(n) => has("number") || (has("integer") && (n.is_i64() || n.is_u64())),
+        Value::Null => has("null"),
     }
 }
 
@@ -411,7 +415,7 @@ pub(crate) fn schema_of(v: &Value) -> Value {
         Value::Number(n) => {
             json!({"type": if n.is_i64() || n.is_u64() { "integer" } else { "number" }})
         }
-        Value::Null => json!({}),
+        Value::Null => json!({"type": "null"}),
     }
 }
 
@@ -496,7 +500,7 @@ fn content_map(contents: &IndexMap<String, Value>) -> Value {
     Value::Object(
         contents
             .iter()
-            .map(|(ct, s)| (ct.clone(), json!({"schema": s})))
+            .map(|(ct, s)| (ct.clone(), json!({"schema": open_nulls(s)})))
             .collect(),
     )
 }
@@ -599,4 +603,34 @@ pub(crate) fn template_base(method: &str, template: &str) -> String {
         parts.extend(words(seg.trim_start_matches('{').trim_end_matches('}')));
     }
     parts.join("-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inferred_schemas_accept_every_value_they_come_from() {
+        let values = [
+            json!({"milestone": null, "unit": "kg", "price": 1, "tags": [], "x": null}),
+            json!({"milestone": {"id": 1}, "unit": null, "price": 1.5, "tags": ["a", null], "x": null}),
+            json!({"milestone": null, "unit": 3, "extra": [[1], ["a"]]}),
+            json!([{"a": null}, {"a": "s"}, {"a": null, "b": {}}]),
+            json!(null),
+        ];
+        let mut content = IndexMap::new();
+        for v in &values {
+            merge_content(&mut content, "application/json".into(), schema_of(v));
+        }
+        let schema = &content_map(&content)["application/json"]["schema"];
+        for v in &values {
+            assert!(jsonschema::is_valid(schema, v), "{v} against {schema:#}");
+        }
+        assert!(!jsonschema::is_valid(schema, &json!({"unit": true})));
+        assert_eq!(
+            schema["properties"]["unit"]["type"],
+            json!(["string", "null", "integer"])
+        );
+        assert_eq!(schema["properties"]["x"], json!({}), "unknown until seen");
+    }
 }
