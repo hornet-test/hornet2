@@ -19,11 +19,13 @@ use crate::openapi::Sources;
 use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
 use crate::schema::SchemaCheck;
+use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
 use crate::think::{Pauses, Think};
 use crate::threshold::{Threshold, ThresholdResult, find_step};
 use crate::timeline::{Interval, Timeline, default_interval};
+use crate::trace::{SpanContext, in_share};
 
 /// A workflow to put load on with.
 #[derive(Debug, Clone)]
@@ -46,6 +48,18 @@ pub enum Assign {
     Vu,
     /// Each row is used once; the run ends when none is left.
     Once,
+}
+
+/// Which iterations to trace.
+#[derive(Debug, Clone)]
+pub struct LoadTracing {
+    /// The share of iterations, from 0 to 1, whose requests have a
+    /// `traceparent`, each iteration with a trace of its own. The requests of
+    /// the others have none, so that services decide as usual what to record.
+    pub share: f64,
+    /// Gets the traced iterations as they finish. Those it has no room for are
+    /// left out, so that a slow reader does not slow down the load.
+    pub finished: Option<mpsc::Sender<WorkflowReport>>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +102,8 @@ pub struct LoadOptions {
     pub no_proxy: bool,
     /// Like [`RunOptions::schema_check`].
     pub schema_check: SchemaCheck,
+    /// Traces some iterations. Without it requests have no `traceparent`.
+    pub trace: Option<LoadTracing>,
 }
 
 /// Latency percentiles in milliseconds.
@@ -116,6 +132,18 @@ pub struct StepStats {
     /// or slower. Absent when none passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passed_latency: Option<Latency>,
+    /// The slowest of the requests that were traced, slowest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slowest_traces: Vec<TracedRequest>,
+}
+
+/// A request with a trace, and how long its step took.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TracedRequest {
+    #[serde(flatten)]
+    pub span: SpanContext,
+    pub ms: f64,
 }
 
 /// How often a workflow ran as an iteration, not counting nested runs.
@@ -161,6 +189,12 @@ pub struct LoadReport {
     pub steps: IndexMap<String, StepStats>,
     /// Failure messages and how often each occurred.
     pub errors: BTreeMap<String, u64>,
+    /// For those messages, some of the requests that were traced.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub error_traces: BTreeMap<String, Vec<SpanContext>>,
+    /// Traced iterations [`LoadTracing::finished`] had no room for.
+    #[serde(skip)]
+    pub traces_left_out: u64,
     /// The results over time. The last interval goes on until the last
     /// iteration ends.
     pub timeline: Vec<Interval>,
@@ -168,6 +202,8 @@ pub struct LoadReport {
 
 /// Distinct failure messages to keep; messages can hold generated values.
 const MAX_ERRORS: usize = 20;
+/// Traced requests to keep for each step and for each failure message.
+const MAX_TRACES: usize = 3;
 /// Collectors shared between VUs: enough to avoid contention without paying
 /// for histograms per VU.
 const SHARDS: usize = 16;
@@ -176,6 +212,7 @@ struct StepTimes {
     passed: Histogram<u64>,
     failed: Histogram<u64>,
     status_codes: BTreeMap<u16, u64>,
+    slowest_traces: Vec<TracedRequest>,
 }
 
 impl StepTimes {
@@ -184,6 +221,16 @@ impl StepTimes {
             passed: histogram(),
             failed: histogram(),
             status_codes: BTreeMap::new(),
+            slowest_traces: Vec::new(),
+        }
+    }
+
+    fn traced(&mut self, request: TracedRequest) {
+        let slower = |t: &TracedRequest| t.ms >= request.ms;
+        let at = self.slowest_traces.partition_point(slower);
+        if at < MAX_TRACES {
+            self.slowest_traces.insert(at, request);
+            self.slowest_traces.truncate(MAX_TRACES);
         }
     }
 }
@@ -193,6 +240,7 @@ struct Stats {
     steps: IndexMap<String, StepTimes>,
     resent: u64,
     errors: BTreeMap<String, u64>,
+    error_traces: BTreeMap<String, Vec<SpanContext>>,
 }
 
 /// Microseconds with 3 significant digits, growing as needed.
@@ -209,6 +257,7 @@ impl Stats {
             steps: IndexMap::new(),
             resent: 0,
             errors: BTreeMap::new(),
+            error_traces: BTreeMap::new(),
         }
     }
 
@@ -229,7 +278,7 @@ impl Stats {
             self.step(&report.workflow_id, s);
         }
         if let Some(e) = &report.error {
-            self.error(e.clone());
+            self.count_error(e.clone(), 1, &[]);
         }
         if let Some(t) = &report.transferred_to {
             self.workflow(t);
@@ -253,10 +302,14 @@ impl Stats {
             if let Some(code) = s.status_code {
                 *step.status_codes.entry(code).or_insert(0) += 1;
             }
+            if let Some(span) = s.span {
+                let ms = us as f64 / 1000.0;
+                step.traced(TracedRequest { span, ms });
+            }
             self.resent += u64::from(s.resent);
         }
         if let Some(e) = &s.error {
-            self.error(format!("{id}: {e}"));
+            self.count_error(format!("{id}: {e}"), 1, s.span.as_slice());
         }
         for c in s.criteria.iter().filter(|c| !c.passed) {
             let why = c.error.iter().map(|e| format!(" ({e})"));
@@ -264,17 +317,18 @@ impl Stats {
             let status = s.status_code.map(|code| format!(" (status {code})"));
             let status = status.unwrap_or_default();
             let what = &c.condition;
-            self.error(format!("{id}: criterion failed: {what}{status}{why}"));
+            let message = format!("{id}: criterion failed: {what}{status}{why}");
+            self.count_error(message, 1, s.span.as_slice());
         }
     }
 
-    fn error(&mut self, message: String) {
-        self.count_error(message, 1);
-    }
-
-    fn count_error(&mut self, message: String, n: u64) {
+    fn count_error(&mut self, message: String, n: u64, traces: &[SpanContext]) {
         let full = self.errors.len() >= MAX_ERRORS && !self.errors.contains_key(&message);
         let key = if full { "other".into() } else { message };
+        if !traces.is_empty() {
+            let kept = self.error_traces.entry(key.clone()).or_default();
+            kept.extend(traces.iter().take(MAX_TRACES - kept.len()));
+        }
         *self.errors.entry(key).or_insert(0) += n;
     }
 
@@ -293,9 +347,14 @@ impl Stats {
             for (code, n) in times.status_codes {
                 *step.status_codes.entry(code).or_insert(0) += n;
             }
+            for request in times.slowest_traces {
+                step.traced(request);
+            }
         }
         for (message, n) in other.errors {
-            self.count_error(message, n);
+            let traces = other.error_traces.get(&message);
+            let traces = traces.map_or(&[][..], Vec::as_slice);
+            self.count_error(message.clone(), n, traces);
         }
     }
 }
@@ -569,12 +628,14 @@ pub async fn run_load(
     let begun: Arc<Vec<AtomicU64>> =
         Arc::new(workflows.iter().map(|_| AtomicU64::new(0)).collect());
     let timeline = Arc::new(Timeline::new(SHARDS));
+    let left_out = Arc::new(AtomicU64::new(0));
     let mut vus = tokio::task::JoinSet::new();
     for (vu, run_opts) in clients.into_iter().enumerate() {
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
         let (schedule, picker, inputs) = (schedule.clone(), picker.clone(), inputs.clone());
         let (workflows, begun, once) = (workflows.clone(), begun.clone(), once.clone());
         let (pauses, timeline) = (pauses.clone(), timeline.clone());
+        let (tracing, left_out) = (opts.trace.clone(), left_out.clone());
         vus.spawn(async move {
             // Workflows that stay logged in must not share their cookies.
             let pools = if once.is_empty() { 1 } else { workflows.len() };
@@ -592,7 +653,9 @@ pub async fn run_load(
                 timeline.iteration_started();
                 let inputs = inputs.of(w, row, n);
                 let sessions = &sessions[picked % pools];
-                let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, sessions).await;
+                let trace = tracing.as_ref().is_some_and(|t| in_share(t.share));
+                let report =
+                    run_pooled(&doc, &sources, &w.id, inputs, &run_opts, trace, sessions).await;
                 let last = last_step(&report);
                 pause = last.map_or(Duration::ZERO, |(w, s)| pauses.after(w, s));
                 shards[vu % SHARDS]
@@ -601,6 +664,12 @@ pub async fn run_load(
                     .add(&report, sessions.left());
                 if sessions.left() {
                     break;
+                }
+                let finished = tracing.as_ref().and_then(|t| t.finished.as_ref());
+                if let (true, Some(finished)) = (trace, finished)
+                    && finished.try_send(report).is_err()
+                {
+                    left_out.fetch_add(1, Ordering::Relaxed);
                 }
                 // Lets the run end even if no step had to wait for anything.
                 tokio::task::yield_now().await;
@@ -668,7 +737,7 @@ pub async fn run_load(
             stats.iterations += unfinished;
             stats.failed += unfinished;
             let message = format!("{}: not finished {:?} after the end", w.id, opts.grace);
-            total.count_error(message, unfinished);
+            total.count_error(message, unfinished, &[]);
         }
     }
     let used_up = inputs.used_up.get().copied();
@@ -713,11 +782,14 @@ pub async fn run_load(
                     status_codes: times.status_codes,
                     latency,
                     passed_latency,
+                    slowest_traces: times.slowest_traces,
                 };
                 (id, stats)
             })
             .collect(),
         errors: total.errors,
+        error_traces: total.error_traces,
+        traces_left_out: left_out.load(Ordering::Relaxed),
         timeline: intervals,
         workflows: total.workflows,
     };

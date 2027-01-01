@@ -10,9 +10,13 @@ use hornet_core::load::Latency;
 use hornet_core::mix::captured_mix;
 use hornet_core::profile::parse_duration;
 use hornet_core::{
-    ArazzoDocument, Assign, Interval, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources,
-    Stage, Target, Think, Threshold, run_load,
+    ArazzoDocument, Assign, Interval, LoadOptions, LoadReport, LoadTracing, LoadWorkflow, Profile,
+    Sources, Stage, Target, Think, Threshold, run_load,
 };
+
+use tokio::sync::mpsc;
+
+use crate::TraceUrl;
 
 #[derive(Args)]
 pub struct LoadArgs {
@@ -101,6 +105,18 @@ pub struct LoadArgs {
     /// Also write a report with charts to this HTML file.
     #[arg(long, value_name = "FILE")]
     html: Option<PathBuf>,
+    /// Share of the iterations to trace, such as `1%`. Their requests have a
+    /// `traceparent` header that asks services to record them; the results name
+    /// the traces of failed and slow requests.
+    #[arg(long, value_name = "PERCENT", value_parser = parse_share)]
+    trace_sample_rate: Option<f64>,
+    /// Address of a trace in the tool that shows your traces, as in `hornet run`.
+    #[arg(long, value_name = "URL", requires = "trace_sample_rate")]
+    trace_url: Option<TraceUrl>,
+    /// Also send the traced iterations as OpenTelemetry spans to this OTLP/HTTP
+    /// address, as in `hornet run`.
+    #[arg(long, value_name = "URL", requires = "trace_sample_rate")]
+    otlp_endpoint: Option<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -111,6 +127,15 @@ enum DataPer {
     Vu,
     /// Each row is used once; the run ends when none is left.
     Once,
+}
+
+/// The unit is there so that `1` cannot be taken for everything.
+fn parse_share(s: &str) -> Result<f64, String> {
+    let percent = s.strip_suffix('%').and_then(|n| n.trim().parse().ok());
+    percent
+        .filter(|p| (0.0..=100.0).contains(p))
+        .map(|p: f64| p / 100.0)
+        .ok_or_else(|| "expected a share from 0% to 100%, such as `1%`".into())
 }
 
 fn parse_unique(s: &str) -> Result<(String, String), String> {
@@ -129,6 +154,7 @@ enum LoadFormat {
 
 pub fn run(args: LoadArgs) -> ExitCode {
     let (format, html) = (args.format, args.html.clone());
+    let trace_url = args.trace_url.clone();
     // A long run should not end with a report that has nowhere to go.
     if let Some(path) = &html
         && let Err(e) = std::fs::File::create(path)
@@ -148,14 +174,14 @@ pub fn run(args: LoadArgs) -> ExitCode {
         }
     };
     match format {
-        LoadFormat::Text => print_report(&report),
+        LoadFormat::Text => print_report(&report, trace_url.as_ref()),
         LoadFormat::Json => match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
             Err(e) => eprintln!("failed to encode report: {e}"),
         },
     }
     if let Some(path) = html {
-        let page = crate::html::render_load(&title, &report);
+        let page = crate::html::render_load(&title, &report, trace_url.as_ref());
         if let Err(e) = std::fs::write(&path, page) {
             let path = path.display();
             eprintln!("{path}: error: failed to write HTML report: {e}");
@@ -183,6 +209,9 @@ pub fn run(args: LoadArgs) -> ExitCode {
         ExitCode::FAILURE
     }
 }
+
+/// Traced iterations that wait to be sent, before more are left out.
+const WAITING_TRACES: usize = 1000;
 
 /// The title of the Arazzo document and the results.
 async fn load(args: LoadArgs) -> Result<(String, LoadReport), String> {
@@ -227,6 +256,22 @@ async fn load(args: LoadArgs) -> Result<(String, LoadReport), String> {
              so several may act as the same user at once"
         );
     }
+    // Only an explicit share makes this command trace, so `OTEL_*` variables
+    // alone do not add to the load.
+    let exporter = match args.trace_sample_rate {
+        Some(_) => crate::exporter(args.otlp_endpoint.as_deref())?,
+        None => None,
+    };
+    let (finished, sending) = match exporter {
+        Some(e) => {
+            let (finished, reports) = mpsc::channel(WAITING_TRACES);
+            (Some(finished), Some(tokio::spawn(e.stream(reports))))
+        }
+        None => (None, None),
+    };
+    let trace = args
+        .trace_sample_rate
+        .map(|share| LoadTracing { share, finished });
     let opts = LoadOptions {
         vus,
         profile,
@@ -250,10 +295,25 @@ async fn load(args: LoadArgs) -> Result<(String, LoadReport), String> {
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
+        trace,
     };
     let stop = crate::stop_signal().map_err(|e| e.to_string())?;
     let title = doc.info.title.clone();
     let report = run_load(doc, sources, workflows, &opts, stop).await?;
+    if let Some(sending) = sending {
+        // Nothing more comes, so the rest is sent.
+        drop(opts);
+        if let Err(e) = sending.await.map_err(|e| e.to_string())? {
+            eprintln!("warning: {e}");
+        }
+        if report.traces_left_out > 0 {
+            eprintln!(
+                "warning: {} traced iterations were not sent as spans, because they came \
+                 faster than the receiver took them; lower --trace-sample-rate",
+                report.traces_left_out
+            );
+        }
+    }
     Ok((title, report))
 }
 
@@ -360,7 +420,7 @@ fn interval_line(i: &Interval) -> String {
     line + "\n"
 }
 
-fn print_report(r: &LoadReport) {
+fn print_report(r: &LoadReport, trace_url: Option<&TraceUrl>) {
     if r.stopped {
         println!(
             "stopped before the end; {} iterations under way are not counted",
@@ -401,6 +461,10 @@ fn print_report(r: &LoadReport) {
     }
     for (id, s) in &r.steps {
         println!("  {id}: {}, {} failed", times(&s.latency), s.failed);
+        if let Some(t) = s.slowest_traces.first() {
+            let trace = crate::trace_text(&t.span, trace_url);
+            println!("    slowest traced: {:.2} ms, {trace}", t.ms);
+        }
         if s.failed > 0 {
             if let Some(l) = &s.passed_latency {
                 println!("    passed only: {}", times(l));
@@ -421,5 +485,8 @@ fn print_report(r: &LoadReport) {
     }
     for (message, n) in &r.errors {
         println!("  {n} x {message}");
+        if let Some(span) = r.error_traces.get(message).and_then(|t| t.first()) {
+            println!("    trace: {}", crate::trace_text(span, trace_url));
+        }
     }
 }

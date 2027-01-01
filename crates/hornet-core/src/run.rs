@@ -282,17 +282,20 @@ pub async fn run_workflow(
     opts: &RunOptions,
 ) -> WorkflowReport {
     let sessions = SessionPool::default();
-    run_pooled(doc, sources, workflow_id, inputs, opts, &sessions).await
+    let trace = opts.traceparent;
+    run_pooled(doc, sources, workflow_id, inputs, opts, trace, &sessions).await
 }
 
 /// Like [`run_workflow`], taking the sessions it needs from `sessions` and
 /// giving them back afterwards. A pool must not be used by two runs at once.
+/// `trace` stands in for [`RunOptions::traceparent`].
 pub(crate) async fn run_pooled(
     doc: &ArazzoDocument,
     sources: &Sources,
     workflow_id: &str,
     inputs: Value,
     opts: &RunOptions,
+    trace: bool,
     sessions: &SessionPool,
 ) -> WorkflowReport {
     let ctx = Ctx {
@@ -302,7 +305,7 @@ pub(crate) async fn run_pooled(
         sessions,
     };
     let scope = Scope {
-        trace_id: opts.traceparent.then(TraceId::random),
+        trace_id: trace.then(TraceId::random),
         ..Scope::default()
     };
     let report = ctx.workflow(workflow_id.to_string(), inputs, scope).await;

@@ -86,6 +86,7 @@ async fn load_checked(
         timeout: Duration::from_secs(60),
         grace: Duration::from_secs(30),
         schema_check,
+        trace: None,
     };
     run_load(doc, sources, vec![shop], &opts, std::future::pending()).await
 }

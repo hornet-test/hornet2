@@ -76,6 +76,7 @@ async fn load_until(
         base_url: Some(server.uri()),
         no_proxy: true,
         schema_check: SchemaCheck::Off,
+        trace: None,
     };
     let doc = parse_str(DOC).unwrap();
     run_load(

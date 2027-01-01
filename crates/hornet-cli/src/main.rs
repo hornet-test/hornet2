@@ -109,7 +109,7 @@ enum Command {
         otlp_endpoint: Option<String>,
     },
     /// Run workflows repeatedly to put load on an API.
-    Load(load::LoadArgs),
+    Load(Box<load::LoadArgs>),
 }
 
 #[derive(Subcommand)]
@@ -165,11 +165,28 @@ impl std::str::FromStr for TraceUrl {
     }
 }
 
+/// The address of a trace or, without one, its id.
+fn trace_text(span: &SpanContext, url: Option<&TraceUrl>) -> String {
+    url.map_or(span.trace_id.to_string(), |url| url.of(span))
+}
+
 impl TraceUrl {
     fn of(&self, span: &SpanContext) -> String {
         self.0
             .replace("{traceId}", &span.trace_id.to_string())
             .replace("{spanId}", &span.span_id.to_string())
+    }
+}
+
+/// What sends spans to `endpoint` or to where the environment says. Only the
+/// endpoint the user gave has to be right.
+fn exporter(endpoint: Option<&str>) -> Result<Option<Exporter>, String> {
+    match Exporter::new(endpoint, |name| std::env::var(name).ok()) {
+        Err(e) if endpoint.is_none() => {
+            eprintln!("warning: no spans are sent: {e}");
+            Ok(None)
+        }
+        result => result,
     }
 }
 
@@ -238,7 +255,7 @@ fn main() -> ExitCode {
             format,
             strict,
         } => run_validate(&files, format, strict),
-        Command::Load(args) => load::run(args),
+        Command::Load(args) => load::run(*args),
         Command::Import { command } => match command {
             ImportCommand::Har {
                 file,
@@ -277,18 +294,13 @@ fn main() -> ExitCode {
             trace_url,
             otlp_endpoint,
         } => {
-            let exporter =
-                match Exporter::new(otlp_endpoint.as_deref(), |name| std::env::var(name).ok()) {
-                    Ok(e) => e,
-                    Err(e) if otlp_endpoint.is_none() => {
-                        eprintln!("warning: no spans are sent: {e}");
-                        None
-                    }
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return ExitCode::from(2);
-                    }
-                };
+            let exporter = match exporter(otlp_endpoint.as_deref()) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(2);
+                }
+            };
             let opts = RunOptions {
                 base_url,
                 // Fails only where `Client::new` would panic too.
@@ -483,9 +495,7 @@ fn print_report(r: &WorkflowReport, indent: &str, trace_url: Option<&TraceUrl>) 
             println!("{indent}      error: {e}");
         }
         if let (false, Some(span)) = (s.passed, &s.span) {
-            let id = span.trace_id.to_string();
-            let trace = trace_url.map_or(id, |url| url.of(span));
-            println!("{indent}      trace: {trace}");
+            println!("{indent}      trace: {}", trace_text(span, trace_url));
         }
     }
     if let Some(t) = &r.transferred_to {

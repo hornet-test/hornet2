@@ -102,6 +102,12 @@ impl Serialize for SpanId {
     }
 }
 
+/// Says yes to a share of calls, in no order that could match others'.
+pub(crate) fn in_share(share: f64) -> bool {
+    // `as` keeps within the range, so 1.0 and more always pick.
+    share > 0.0 && random() <= (share * u64::MAX as f64) as u64
+}
+
 /// Numbers that differ within a run and between runs. They need not be hard
 /// to guess: hashing a counter with keys from the operating system is enough.
 fn random() -> u64 {
@@ -146,6 +152,13 @@ mod tests {
         ] {
             assert_eq!(SpanContext::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn picks_a_share() {
+        let count = |share| (0..10_000).filter(|_| in_share(share)).count();
+        assert_eq!((count(0.0), count(1.0)), (0, 10_000));
+        assert!((800..1200).contains(&count(0.1)));
     }
 
     #[test]

@@ -77,7 +77,7 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
 - onSuccess / onFailure（goto・retry・end）と、workflowId を呼ぶステップ（ネストしたワークフロー）に対応
 - すべてのリクエストに W3C の `traceparent` ヘッダーを付けます。ワークフローの 1 回の実行が 1 つのトレースになり、呼び出したワークフローのリクエストも同じトレースに入ります。失敗したステップにはトレース ID（`trace: …`）を、`--format json` ではすべてのステップに `traceId` と `spanId` を出すので、Jaeger などで検索できます（サービス側が OpenTelemetry などでトレースを記録している場合）
   - 一般的な設定では、このヘッダーの付いたリクエストをサービスが必ず記録します。`--no-traceparent` で付けないようにできます。ステップで指定した `traceparent` があれば、それをそのまま送ります
-  - `hornet load` は付けません
+  - `hornet load` は、割合を指定したときだけ付けます（下の `--trace-sample-rate`）
 - `--format junit` で JUnit XML を出力（ワークフローごとに testsuite、ステップごとに testcase）
 - `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。ワークフローごとに、各ステップの開始と長さ、判定、送ったリクエストと応答を並べ、失敗の原因になったステップは開いた状態で出します。スクリプトも外部ファイルも使わないので、CI の成果物としてそのまま開けます
   - 秘密の値は `--har` と同じ規則で伏せます。outputs も、秘密らしい名前の値は伏せます。秘密らしい名前のない個人データは残るので、渡す相手に注意してください
@@ -102,6 +102,7 @@ hornet load my-workflows.arazzo.yaml -w checkout --stage 5m:200 --interval 10s
 hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
 hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50 --once login --think-time 1s-3s
 hornet load my-workflows.arazzo.yaml -w checkout --stage 5m:200 --html load.html
+hornet load my-workflows.arazzo.yaml -w checkout --rate 100 --trace-sample-rate 1% --trace-url 'http://localhost:16686/trace/{traceId}' --html load.html
 hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.com'
 ```
 
@@ -131,6 +132,10 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
   - 最後の行には、終了時刻のあとに終わった分も入ります。打ち切った反復のリクエストも数えるので、合計が全体の件数より多くなることがあります
   - `--format json` では表を stderr に出し、結果の `timeline` にステップごとの値も入れます
 - `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。応答時間・負荷・リクエスト数・失敗の推移のグラフと、条件の合否、失敗の原因、ステップごとの表が入ります。標準出力の形式は変わりません
+- `--trace-sample-rate 1%` で、その割合の反復のリクエストに `traceparent` を付け、サービスにトレースを記録させます。反復 1 回が 1 つのトレースです。失敗の原因ごと（3 件まで）と、ステップごとの最も遅いリクエスト（3 件まで）のトレース ID を、結果と HTML に出します
+  - 指定しなければ付けません。残りの反復にも付けないので、何を記録するかはサービス側の設定のままです
+  - 選ばれなかった反復の失敗や遅いリクエストには、トレース ID がありません
+  - `--trace-url` と `--otlp-endpoint` は `hornet run` と同じです。スパンを送るのは、付けた反復だけです。送信が追いつかない分は捨てて負荷を優先し、件数を警告します。`OTEL_*` の環境変数だけでは送りません
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です。130 = 途中で止めた
 

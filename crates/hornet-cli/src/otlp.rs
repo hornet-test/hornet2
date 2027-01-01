@@ -7,10 +7,13 @@ use hornet_core::WorkflowReport;
 use hornet_core::otlp::{export_request, spans};
 use reqwest::{StatusCode, Url};
 use serde_json::Value;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout_at};
 
 /// Spans in one request.
 const BATCH: usize = 512;
+/// How long spans wait for others to go with them.
+const FLUSH: Duration = Duration::from_secs(1);
 
 pub struct Exporter {
     endpoint: Url,
@@ -76,11 +79,45 @@ impl Exporter {
     /// Sends the spans of finished runs.
     pub async fn export(&self, reports: &[WorkflowReport]) -> Result<(), String> {
         let spans: Vec<Value> = reports.iter().flat_map(spans).collect();
+        self.export_spans(&reqwest::Client::new(), &spans).await
+    }
+
+    /// Sends the spans of runs as they come, until the other end is dropped.
+    /// Fails when some could not be sent.
+    pub async fn stream(self, mut reports: mpsc::Receiver<WorkflowReport>) -> Result<(), String> {
         let client = reqwest::Client::new();
+        let mut ticks = tokio::time::interval(FLUSH);
+        let (mut waiting, mut result, mut open) = (Vec::new(), Ok(()), true);
+        while open {
+            let due = tokio::select! {
+                report = reports.recv() => match report {
+                    Some(r) => {
+                        waiting.extend(spans(&r));
+                        waiting.len() >= BATCH
+                    }
+                    None => {
+                        open = false;
+                        true
+                    }
+                },
+                _ = ticks.tick() => true,
+            };
+            if due && !waiting.is_empty() {
+                let sent = self.export_spans(&client, &waiting).await;
+                waiting.clear();
+                // Nobody should wait for a receiver that is not there.
+                open &= sent.is_ok() || !reports.is_closed();
+                result = result.and(sent);
+            }
+        }
+        result
+    }
+
+    async fn export_spans(&self, client: &reqwest::Client, spans: &[Value]) -> Result<(), String> {
         for batch in spans.chunks(BATCH) {
             let body = export_request(batch, &self.resource).to_string();
             let until = Instant::now() + self.timeout;
-            self.send(&client, body, until)
+            self.send(client, body, until)
                 .await
                 .map_err(|e| format!("could not send spans to {}: {e}", self.shown()))?;
         }

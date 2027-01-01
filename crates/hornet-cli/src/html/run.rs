@@ -9,7 +9,7 @@ use hornet_core::{StepReport, WorkflowReport};
 use reqwest::Url;
 use serde_json::Value;
 
-use super::{mark, page, tile};
+use super::{mark, page, tile, trace_link};
 use crate::TraceUrl;
 use crate::junit::escape;
 
@@ -165,14 +165,7 @@ impl View<'_> {
             let _ = writeln!(self.out, "<p class=\"bad\">{e}</p>");
         }
         if let Some(span) = &s.span {
-            let id = match self.trace_url {
-                Some(url) => format!(
-                    "<a href=\"{}\" target=\"_blank\" rel=\"noreferrer\">{}</a>",
-                    escape(&url.of(span)),
-                    span.trace_id
-                ),
-                None => span.trace_id.to_string(),
-            };
+            let id = trace_link(span, &span.trace_id.to_string(), self.trace_url);
             let _ = writeln!(self.out, "<p>Trace <code>{id}</code></p>");
         }
         if !s.criteria.is_empty() {

@@ -10,6 +10,9 @@ use std::fmt::Display;
 pub use load::render as render_load;
 pub use run::render as render_run;
 
+use hornet_core::SpanContext;
+
+use crate::TraceUrl;
 use crate::junit::escape;
 
 const STYLE: &str = include_str!("style.css");
@@ -24,6 +27,18 @@ fn page(title: &str, body: &str) -> String {
         escape(title),
         env!("CARGO_PKG_VERSION"),
     )
+}
+
+/// A trace id or what stands for it, as a link if there is somewhere to go.
+fn trace_link(span: &SpanContext, label: &str, url: Option<&TraceUrl>) -> String {
+    let label = escape(label);
+    match url {
+        Some(url) => format!(
+            "<a href=\"{}\" target=\"_blank\" rel=\"noreferrer\">{label}</a>",
+            escape(&url.of(span))
+        ),
+        None => label,
+    }
 }
 
 /// A number and what it counts.
