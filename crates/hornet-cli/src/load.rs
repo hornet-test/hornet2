@@ -98,6 +98,9 @@ pub struct LoadArgs {
     /// Output format.
     #[arg(long, value_enum, default_value_t = LoadFormat::Text)]
     format: LoadFormat,
+    /// Also write a report with charts to this HTML file.
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -125,11 +128,19 @@ enum LoadFormat {
 }
 
 pub fn run(args: LoadArgs) -> ExitCode {
-    let format = args.format;
+    let (format, html) = (args.format, args.html.clone());
+    // A long run should not end with a report that has nowhere to go.
+    if let Some(path) = &html
+        && let Err(e) = std::fs::File::create(path)
+    {
+        let path = path.display();
+        eprintln!("{path}: error: failed to write HTML report: {e}");
+        return ExitCode::from(2);
+    }
     let result = tokio::runtime::Runtime::new()
         .map_err(|e| format!("failed to start: {e}"))
         .and_then(|rt| rt.block_on(load(args)));
-    let report = match result {
+    let (title, report) = match result {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -142,6 +153,14 @@ pub fn run(args: LoadArgs) -> ExitCode {
             Ok(json) => println!("{json}"),
             Err(e) => eprintln!("failed to encode report: {e}"),
         },
+    }
+    if let Some(path) = html {
+        let page = crate::html::render_load(&title, &report);
+        if let Err(e) = std::fs::write(&path, page) {
+            let path = path.display();
+            eprintln!("{path}: error: failed to write HTML report: {e}");
+            return ExitCode::from(2);
+        }
     }
     if report.dropped_iterations > 0 {
         eprintln!(
@@ -165,7 +184,8 @@ pub fn run(args: LoadArgs) -> ExitCode {
     }
 }
 
-async fn load(args: LoadArgs) -> Result<LoadReport, String> {
+/// The title of the Arazzo document and the results.
+async fn load(args: LoadArgs) -> Result<(String, LoadReport), String> {
     let (doc, sources) = crate::open(&args.file, &reqwest::Client::new()).await?;
     let weights = match &args.mix_from {
         Some(file) => weights_from(file, &doc, &sources, &args.workflows)?,
@@ -232,7 +252,9 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
     };
     let stop = crate::stop_signal().map_err(|e| e.to_string())?;
-    run_load(doc, sources, workflows, &opts, stop).await
+    let title = doc.info.title.clone();
+    let report = run_load(doc, sources, workflows, &opts, stop).await?;
+    Ok((title, report))
 }
 
 /// Reads `id` and `id=weight` arguments.
