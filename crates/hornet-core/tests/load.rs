@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use hornet_core::{
-    LoadOptions, LoadReport, LoadWorkflow, Profile, SchemaCheck, Sources, Target, parse_str,
-    run_load,
+    Assign, LoadOptions, LoadReport, LoadWorkflow, Profile, SchemaCheck, Sources, Target,
+    parse_str, run_load,
 };
 use serde_json::json;
 use wiremock::matchers::{body_json, header, header_exists, method, path};
@@ -65,7 +65,7 @@ async fn load_checked(
     let shop = LoadWorkflow {
         id: "shop".into(),
         weight: 1.0,
-        inputs: json!({"user": "ann"}),
+        inputs: vec![json!({"user": "ann"})],
     };
     let opts = LoadOptions {
         vus,
@@ -75,6 +75,8 @@ async fn load_checked(
         )
         .unwrap(),
         thresholds: thresholds.iter().map(|t| t.parse().unwrap()).collect(),
+        assign: Assign::Iteration,
+        unique: Vec::new(),
         base_url: Some(server.uri()),
         no_proxy: true,
         timeout: Duration::from_secs(60),

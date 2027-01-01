@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use hdrhistogram::Histogram;
 use indexmap::IndexMap;
@@ -27,8 +27,21 @@ pub struct LoadWorkflow {
     pub id: String,
     /// How often it runs relative to the other workflows.
     pub weight: f64,
-    /// Its inputs, a JSON object.
-    pub inputs: Value,
+    /// Its inputs as JSON objects: one for all iterations, or one for each row
+    /// of input data. All workflows of a run need the same number.
+    pub inputs: Vec<Value>,
+}
+
+/// Which iteration gets which row of input data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Assign {
+    /// Each iteration takes the next row, starting over after the last.
+    #[default]
+    Iteration,
+    /// Each VU keeps one row.
+    Vu,
+    /// Each row is used once; the run ends when none is left.
+    Once,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +61,11 @@ pub struct LoadOptions {
     /// whole run, no iteration may fail. Unless one limits dropped iterations,
     /// a rate may drop less than 1% of them.
     pub thresholds: Vec<Threshold>,
+    /// How rows of input data are given out.
+    pub assign: Assign,
+    /// Inputs that differ in every iteration and every run: a name and a text
+    /// in which `{}` stands for the part that differs.
+    pub unique: Vec<(String, String)>,
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
@@ -99,6 +117,8 @@ pub struct LoadReport {
     pub passed: bool,
     /// Whether the run was stopped before its end.
     pub stopped: bool,
+    /// Whether the run ended early because every row of input data was used.
+    pub data_used_up: bool,
     pub thresholds: Vec<ThresholdResult>,
     pub seconds: f64,
     pub iterations: u64,
@@ -309,6 +329,75 @@ impl Schedule {
     }
 }
 
+/// Gives iterations their inputs.
+struct Inputs {
+    assign: Assign,
+    rows: usize,
+    unique: Vec<(String, String)>,
+    /// Sets the unique values of this run apart from those of other runs.
+    run: u128,
+    next: AtomicU64,
+    /// Seconds into the run when there was no row left to use once.
+    used_up: OnceLock<f64>,
+}
+
+impl Inputs {
+    fn new(workflows: &[LoadWorkflow], opts: &LoadOptions) -> Result<Self, String> {
+        let rows = workflows.first().map_or(0, |w| w.inputs.len());
+        if rows == 0 || workflows.iter().any(|w| w.inputs.len() != rows) {
+            return Err("every workflow needs the same number of input rows, at least one".into());
+        }
+        let run = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        Ok(Inputs {
+            assign: opts.assign,
+            rows,
+            unique: opts.unique.clone(),
+            run: run.map_or(0, |d| d.as_nanos()),
+            next: AtomicU64::new(0),
+            used_up: OnceLock::new(),
+        })
+    }
+
+    /// The row and number of the next iteration, run by VU number `vu`.
+    fn next(&self, vu: usize, started: Instant) -> Option<(usize, u64)> {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let row = match self.assign {
+            Assign::Iteration => (n % self.rows as u64) as usize,
+            Assign::Vu => vu % self.rows,
+            Assign::Once if n < self.rows as u64 => n as usize,
+            Assign::Once => {
+                self.used_up.get_or_init(|| started.elapsed().as_secs_f64());
+                return None;
+            }
+        };
+        Some((row, n))
+    }
+
+    fn of(&self, workflow: &LoadWorkflow, row: usize, n: u64) -> Value {
+        let mut inputs = workflow.inputs[row].clone();
+        if let Value::Object(map) = &mut inputs
+            && !self.unique.is_empty()
+        {
+            let id = base36(self.run) + &base36(n.into());
+            for (name, text) in &self.unique {
+                map.insert(name.clone(), text.replace("{}", &id).into());
+            }
+        }
+        inputs
+    }
+}
+
+fn base36(mut n: u128) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize] as char);
+        n /= 36;
+        if n == 0 {
+            return digits.iter().rev().collect();
+        }
+    }
+}
+
 /// Picks workflows in proportion to their weights.
 struct Picker {
     /// Upper end of each workflow's share of `0.0..1.0`.
@@ -370,6 +459,7 @@ pub async fn run_load(
         return Err("at least one VU is needed".into());
     }
     let picker = Arc::new(Picker::new(&workflows)?);
+    let inputs = Arc::new(Inputs::new(&workflows, opts)?);
     let ids: Vec<&str> = workflows.iter().map(|w| w.id.as_str()).collect();
     let mut thresholds = opts.thresholds.clone();
     if opts.profile.max_vus().is_none() && !thresholds.iter().any(Threshold::limits_dropped) {
@@ -411,15 +501,18 @@ pub async fn run_load(
     let mut vus = tokio::task::JoinSet::new();
     for (vu, run_opts) in clients.into_iter().enumerate() {
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
-        let (schedule, picker) = (schedule.clone(), picker.clone());
+        let (schedule, picker, inputs) = (schedule.clone(), picker.clone(), inputs.clone());
         let (workflows, begun) = (workflows.clone(), begun.clone());
         vus.spawn(async move {
             let sessions = SessionPool::default();
             while schedule.wait(vu).await {
+                let Some((row, n)) = inputs.next(vu, started) else {
+                    break;
+                };
                 let picked = picker.pick();
                 let w = &workflows[picked];
                 begun[picked].fetch_add(1, Ordering::Relaxed);
-                let inputs = w.inputs.clone();
+                let inputs = inputs.of(w, row, n);
                 let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, &sessions).await;
                 shards[vu % SHARDS]
                     .lock()
@@ -464,9 +557,10 @@ pub async fn run_load(
             total.count_error(message, unfinished);
         }
     }
-    let due = match stopped {
-        true => opts.profile.planned_until(seconds),
-        false => opts.profile.planned(),
+    let used_up = inputs.used_up.get().copied();
+    let due = match used_up.or(stopped.then_some(seconds)) {
+        Some(end) => opts.profile.planned_until(end),
+        None => opts.profile.planned(),
     };
     let iterations = total.workflows.values().map(|w| w.iterations).sum();
     let (mut passed, mut failed) = (histogram(), histogram());
@@ -479,6 +573,7 @@ pub async fn run_load(
     let mut report = LoadReport {
         passed: false,
         stopped,
+        data_used_up: used_up.is_some(),
         thresholds: Vec::new(),
         seconds,
         iterations,
@@ -527,7 +622,7 @@ mod tests {
         let workflow = |id: &str, weight| LoadWorkflow {
             id: id.into(),
             weight,
-            inputs: Value::Null,
+            inputs: vec![Value::Null],
         };
         let all = [workflow("a", 90.0), workflow("b", 9.0), workflow("c", 1.0)];
         let picker = Picker::new(&all).unwrap();

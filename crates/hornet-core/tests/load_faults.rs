@@ -5,8 +5,8 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use hornet_core::{
-    LoadOptions, LoadReport, LoadWorkflow, Profile, SchemaCheck, Sources, Target, parse_str,
-    run_load,
+    Assign, LoadOptions, LoadReport, LoadWorkflow, Profile, SchemaCheck, Sources, Target,
+    parse_str, run_load,
 };
 use serde_json::json;
 use wiremock::matchers::any;
@@ -34,6 +34,8 @@ fn options(uri: String, vus: usize, target: Target, duration: Duration) -> LoadO
         timeout: Duration::from_secs(60),
         grace: Duration::from_secs(30),
         thresholds: Vec::new(),
+        assign: Assign::Iteration,
+        unique: Vec::new(),
         base_url: Some(uri),
         no_proxy: true,
         schema_check: SchemaCheck::Off,
@@ -49,7 +51,7 @@ async fn load(workflow: &str, opts: &LoadOptions, stop: impl Future<Output = ()>
     let workflow = LoadWorkflow {
         id: workflow.into(),
         weight: 1.0,
-        inputs: json!({}),
+        inputs: vec![json!({})],
     };
     let doc = parse_str(DOC).unwrap();
     run_load(doc, sources, vec![workflow], opts, stop)

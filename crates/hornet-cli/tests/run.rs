@@ -725,3 +725,63 @@ workflows:
     let (_, out, _) = hornet(&[&args[..], &both[1..]].concat());
     assert!(out.contains("/name: value is not of type"), "{out}");
 }
+
+#[tokio::test]
+async fn load_reads_inputs_from_a_data_file() {
+    let server = MockServer::start().await;
+    let pet = ResponseTemplate::new(200).set_body_json(serde_json::json!({"name": "Rex"}));
+    Mock::given(method("GET"))
+        .respond_with(pet)
+        .mount(&server)
+        .await;
+    let file = arazzo_file("load-data.yaml");
+    let uri = server.uri();
+    let write = |name: &str, text: &str| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    let load = |data: &str, extra: &[&str]| {
+        let base = ["load", &file, "-w", "get-pet", "--base-url", &uri];
+        hornet_exit(&[&base[..], &["--data", data, "--vus", "2"], extra].concat())
+    };
+    let csv = write("pets.csv", "\u{feff}id,note\n1,\"a, b\"\n2,\n3,x\n");
+    let json = write("pets.json", r#"[{"id": 4}, {"id": "five"}]"#);
+    for data in [&csv, &json] {
+        // The file wins over `-i`.
+        let (code, out, err) = load(data, &["--data-per", "once", "-i", "id=9"]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(err.contains("every row of the data was used"), "{err}");
+    }
+    let requests = server.received_requests().await.unwrap();
+    let mut paths: Vec<&str> = requests.iter().map(|r| r.url.path()).collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        ["/pets/1", "/pets/2", "/pets/3", "/pets/4", "/pets/five"]
+    );
+
+    let one = write("one.csv", "id\n1\n");
+    let (code, out, err) = load(&one, &["--unique", "id=new-{}", "--duration", "100ms"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.contains("2 virtual users share 1 rows"), "{err}");
+    let requests = server.received_requests().await.unwrap();
+    let last = requests.last().unwrap().url.path();
+    assert!(last.starts_with("/pets/new-"), "{last}");
+
+    for (name, text, message) in [
+        ("empty.csv", "id\n", "has no data rows"),
+        ("twice.csv", "id,id\n1,2\n", "`id` is there twice"),
+        ("unnamed.csv", "id,\n1,2\n", "column 2 has no name"),
+        ("short.csv", "id,b\n1\n", "fields"),
+        ("object.json", "{}", "expected a JSON array of objects"),
+        ("rows.txt", "id\n1\n", "expected a .csv or .json file"),
+    ] {
+        let (code, _, err) = load(&write(name, text), &[]);
+        assert_eq!(code, Some(2), "{name}");
+        assert!(err.contains(message), "{err}");
+    }
+    let (code, _, err) = load(&one, &["--unique", "id=same"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("needs a `{}`"), "{err}");
+}
