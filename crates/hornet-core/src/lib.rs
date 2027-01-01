@@ -28,7 +28,7 @@ mod timeline;
 mod trace;
 pub mod validate;
 
-pub use load::{Assign, LoadOptions, LoadReport, LoadWorkflow, run_load};
+pub use load::{Assign, LoadOptions, LoadReport, LoadTracing, LoadWorkflow, run_load};
 
 pub use loader::{LoadError, load_file, parse_str};
 pub use model::ArazzoDocument;

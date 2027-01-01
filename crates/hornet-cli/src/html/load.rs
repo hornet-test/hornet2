@@ -5,14 +5,15 @@ use std::time::{Duration, SystemTime};
 
 use hornet_core::har::timestamp;
 use hornet_core::load::Latency;
-use hornet_core::{Interval, LoadReport};
+use hornet_core::{Interval, LoadReport, SpanContext};
 
 use super::chart::{Series, lines, number};
-use super::{mark, page, tile};
+use super::{mark, page, tile, trace_link};
+use crate::TraceUrl;
 use crate::junit::escape;
 
 /// Writes the page for a run that has just ended.
-pub fn render(title: &str, r: &LoadReport) -> String {
+pub fn render(title: &str, r: &LoadReport, trace_url: Option<&TraceUrl>) -> String {
     let started = SystemTime::now() - Duration::from_secs_f64(r.seconds);
     let mut out = format!(
         "<h1>{}</h1>\n<div>{} <span class=\"muted\">load test, {}, {:.1} s</span></div>\n",
@@ -43,12 +44,20 @@ pub fn render(title: &str, r: &LoadReport) -> String {
         ]
     });
     table(&mut out, "Thresholds", &["", "Limit", "Result"], rows);
-    let rows = r
-        .errors
-        .iter()
-        .map(|(message, n)| vec![number(*n as f64), code(message)]);
-    table(&mut out, "Errors", &["Count", "Message"], rows);
+    let traced = !r.error_traces.is_empty();
+    let rows = r.errors.iter().map(|(message, n)| {
+        let mut row = vec![number(*n as f64), code(message)];
+        if traced {
+            let spans = r.error_traces.get(message).into_iter().flatten();
+            let links = spans.map(|s| trace(s, trace_url));
+            row.push(links.collect::<Vec<_>>().join(" "));
+        }
+        row
+    });
+    let head = ["Count", "Message", "Traces"];
+    table(&mut out, "Errors", &head[..2 + usize::from(traced)], rows);
     charts(&mut out, &r.timeline);
+    let traced = r.steps.values().any(|s| !s.slowest_traces.is_empty());
     let rows = r.steps.iter().map(|(id, s)| {
         let codes = s.status_codes.iter();
         let codes: Vec<String> = codes
@@ -62,6 +71,12 @@ pub fn render(title: &str, r: &LoadReport) -> String {
         row.extend(times(Some(&s.latency)));
         row.push(number(s.latency.max));
         row.push(codes.join(", "));
+        if traced {
+            let slowest = s.slowest_traces.iter();
+            let links =
+                slowest.map(|t| format!("{} ms {}", number(t.ms), trace(&t.span, trace_url)));
+            row.push(links.collect::<Vec<_>>().join("<br>"));
+        }
         row
     });
     let head = [
@@ -73,8 +88,9 @@ pub fn render(title: &str, r: &LoadReport) -> String {
         "p99 ms",
         "Max ms",
         "Status codes",
+        "Slowest traced",
     ];
-    table(&mut out, "Steps", &head, rows);
+    table(&mut out, "Steps", &head[..8 + usize::from(traced)], rows);
     if r.workflows.len() > 1 {
         let rows = r.workflows.iter().map(|(id, w)| {
             vec![
@@ -185,6 +201,13 @@ fn charts(out: &mut String, timeline: &[Interval]) {
     let failed = [series("failed", &|i| per_second(i.failed, i))];
     out.push_str(&lines("Failed steps", "per second", &times, &failed));
     out.push_str("</div>\n");
+}
+
+/// A trace id: its start as a link or, to be copied, all of it.
+fn trace(span: &SpanContext, url: Option<&TraceUrl>) -> String {
+    let id = span.trace_id.to_string();
+    let label = if url.is_some() { &id[..8] } else { &id };
+    format!("<code>{}</code>", trace_link(span, label, url))
 }
 
 fn code(text: &str) -> String {

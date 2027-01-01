@@ -1256,3 +1256,92 @@ async fn load_writes_an_html_report() {
     assert_eq!(run("id=1", &["--html", "/no/dir/x"]).0, Some(2));
     assert_eq!(server.received_requests().await.unwrap().len(), before);
 }
+
+#[tokio::test]
+async fn load_traces_a_share_of_iterations() {
+    let server = server().await;
+    let collector = MockServer::start().await;
+    Mock::given(path("/v1/traces"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&collector)
+        .await;
+    let file = arazzo_file("load-trace.yaml");
+    let (uri, to) = (server.uri(), collector.uri());
+    let run = |args: &[&str]| {
+        let base = ["load", &file, "--base-url", &uri, "-i", "id=2"];
+        let load = ["--rate", "100", "--duration", "1s", "--format", "json"];
+        let out = Command::new(env!("CARGO_BIN_EXE_hornet"))
+            .args([&base[..], &load, args].concat())
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", &to)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or_default()
+    };
+    let traced = async || {
+        let requests = server.received_requests().await.unwrap();
+        server.reset().await;
+        let headers = requests.iter().filter_map(|r| r.headers.get("traceparent"));
+        let ids = headers.map(|h| h.to_str().unwrap()[3..35].to_string());
+        (requests.len(), ids.collect::<Vec<_>>())
+    };
+    let report = run(&[]);
+    assert!(report.get("errorTraces").is_none(), "{report}");
+    assert_eq!(traced().await, (100, Vec::new()));
+    assert!(collector.received_requests().await.unwrap().is_empty());
+
+    let report = run(&["--trace-sample-rate", "30%"]);
+    let (all, ids) = traced().await;
+    assert!(all == 100 && (10..60).contains(&ids.len()), "{all} {ids:?}");
+    let step = &report["steps"]["get-pet/get"]["slowestTraces"];
+    let errors = report["errorTraces"].as_object().unwrap();
+    for traces in errors.values().chain([step]) {
+        let traces = traces.as_array().unwrap();
+        assert_eq!(traces.len(), 3);
+        for t in traces {
+            assert!(ids.contains(&t["traceId"].as_str().unwrap().to_string()));
+        }
+    }
+    assert!(step[0]["ms"].as_f64() >= step[2]["ms"].as_f64());
+    let exports = collector.received_requests().await.unwrap();
+    let spans = exports.iter().map(|r| {
+        let body: serde_json::Value = r.body_json().unwrap();
+        let spans = &body["resourceSpans"][0]["scopeSpans"][0]["spans"];
+        spans.as_array().unwrap().len()
+    });
+    assert_eq!(spans.sum::<usize>(), 2 * ids.len());
+
+    // For people: links, in the text and on the page.
+    let html = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load-trace.html");
+    let refused = MockServer::start().await;
+    let more = [
+        "--trace-sample-rate",
+        "100%",
+        "--trace-url",
+        "http://traces.test/{traceId}",
+        "--otlp-endpoint",
+        &refused.uri(),
+        "--html",
+        html.to_str().unwrap(),
+    ];
+    let base = ["load", &file, "--base-url", &uri, "-i", "id=2"];
+    let load = ["--rate", "20", "--duration", "1s"];
+    let (code, out, err) = hornet_exit(&[&base[..], &load, &more].concat());
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("warning: could not send spans"), "{err}");
+    let (_, ids) = traced().await;
+    let page = std::fs::read_to_string(&html).unwrap();
+    for (before, text) in [
+        ("    slowest traced: ", &out),
+        ("    trace: ", &out),
+        ("<a href=\"", &page),
+    ] {
+        let (_, after) = text.split_once(before).unwrap();
+        let (_, id) = after.split_once("http://traces.test/").unwrap();
+        assert!(ids.contains(&id[..32].to_string()), "{before}{after}");
+    }
+
+    for bad in ["1", "101%", "x%"] {
+        let args = ["load", &file, "--trace-sample-rate", bad];
+        assert_eq!(hornet_exit(&args).0, Some(2), "{bad}");
+    }
+}

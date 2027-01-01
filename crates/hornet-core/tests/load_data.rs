@@ -39,6 +39,7 @@ fn options(server: &MockServer, vus: usize, target: Target, assign: Assign) -> L
         base_url: Some(server.uri()),
         no_proxy: true,
         schema_check: SchemaCheck::Off,
+        trace: None,
     }
 }
 

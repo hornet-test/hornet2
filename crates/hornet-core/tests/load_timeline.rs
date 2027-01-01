@@ -43,6 +43,7 @@ fn options(server: &MockServer, vus: usize, stages: &[&str]) -> LoadOptions {
         base_url: Some(server.uri()),
         no_proxy: true,
         schema_check: SchemaCheck::Off,
+        trace: None,
     }
 }
 

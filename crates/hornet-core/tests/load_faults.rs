@@ -43,6 +43,7 @@ fn options(uri: String, vus: usize, target: Target, duration: Duration) -> LoadO
         base_url: Some(uri),
         no_proxy: true,
         schema_check: SchemaCheck::Off,
+        trace: None,
     }
 }
 
