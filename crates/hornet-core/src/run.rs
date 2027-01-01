@@ -33,6 +33,7 @@ use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text
 use crate::schema::SchemaCheck;
 use crate::think::Pauses;
 use crate::timeline::Timeline;
+use crate::trace::{SpanContext, TraceId};
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -50,6 +51,10 @@ pub struct RunOptions {
     pub schema_check: SchemaCheck,
     /// Collects every request sent, in order, for a HAR file.
     pub exchanges: Option<Arc<Mutex<Vec<Exchange>>>>,
+    /// Sends a `traceparent` header with every request, unless the step sets
+    /// one, so that services record a trace [`StepReport::span`] leads to. The
+    /// requests of a run share one trace, with those of nested workflows.
+    pub traceparent: bool,
 }
 
 /// The client and cookies of one browser-like session (`x-cookie-jar`).
@@ -227,6 +232,9 @@ pub struct StepReport {
     /// closed before a response came.
     #[serde(skip)]
     pub resent: bool,
+    /// The trace and span named in the request's `traceparent` header.
+    #[serde(flatten)]
+    pub span: Option<SpanContext>,
     pub criteria: Vec<CriterionResult>,
     pub outputs: IndexMap<String, Value>,
     /// The run of the workflow a `workflowId` step calls.
@@ -285,9 +293,11 @@ pub(crate) async fn run_pooled(
         opts,
         sessions,
     };
-    let report = ctx
-        .workflow(workflow_id.to_string(), inputs, Scope::default())
-        .await;
+    let scope = Scope {
+        trace_id: opts.traceparent.then(TraceId::random),
+        ..Scope::default()
+    };
+    let report = ctx.workflow(workflow_id.to_string(), inputs, scope).await;
     sessions.reset(report.passed);
     report
 }
@@ -299,19 +309,22 @@ struct Ctx<'a> {
     sessions: &'a SessionPool,
 }
 
-/// Where a workflow runs: how deeply it is nested and in which session.
+/// Where a workflow runs: how deeply it is nested, in which session and trace.
 #[derive(Default)]
 struct Scope {
     depth: usize,
     session: Option<Session>,
+    trace_id: Option<TraceId>,
 }
 
 impl Scope {
-    /// The scope of a workflow called from this one, which shares its session.
+    /// The scope of a workflow called from this one, which shares its session
+    /// and trace.
     fn nested(&self) -> Self {
         Scope {
             depth: self.depth + 1,
             session: self.session.clone(),
+            trace_id: self.trace_id,
         }
     }
 }
@@ -492,6 +505,7 @@ impl<'a> Ctx<'a> {
             duration_ms: 0,
             elapsed: Duration::ZERO,
             resent: false,
+            span: None,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
             workflow: None,
@@ -502,7 +516,7 @@ impl<'a> Ctx<'a> {
                 self.workflow_step(workflow, step, id, rt, scope, &mut sr)
                     .await
             }
-            _ => run_step(workflow, step, self, scope.session.as_ref(), rt, &mut sr).await,
+            _ => run_step(workflow, step, self, scope, rt, &mut sr).await,
         };
         sr.elapsed = started.elapsed();
         sr.duration_ms = sr.elapsed.as_millis() as u64;
@@ -664,11 +678,12 @@ async fn run_step(
     workflow: &Workflow,
     step: &Step,
     ctx: &Ctx<'_>,
-    session: Option<&Session>,
+    scope: &Scope,
     rt: &mut Runtime,
     sr: &mut StepReport,
 ) -> Result<(), String> {
     let (sources, opts) = (ctx.sources, ctx.opts);
+    let session = scope.session.as_ref();
     let components = ctx.doc.components.as_ref();
     let (method, base, mut path, op) = match crate::respect::x_operation(step, rt) {
         Some(x) => {
@@ -773,6 +788,17 @@ async fn run_step(
             }
         }
     }
+
+    sr.span = match (request.header("traceparent"), scope.trace_id) {
+        (Some(own), _) => SpanContext::parse(own),
+        (None, Some(trace_id)) => {
+            let span = SpanContext::new(trace_id);
+            let header = ("traceparent".into(), span.traceparent());
+            request.headers.extend([header]);
+            Some(span)
+        }
+        (None, None) => None,
+    };
 
     let mut body = None;
     if let Some(rb) = &step.request_body {
@@ -1209,6 +1235,7 @@ mod tests {
             timeout: None,
             schema_check: SchemaCheck::On,
             exchanges: None,
+            traceparent: false,
         };
         run_workflow(&doc, &sources, "w", json!({}), &opts).await
     }

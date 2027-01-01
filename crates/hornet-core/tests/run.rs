@@ -56,6 +56,9 @@ struct Expect {
     /// Step ids in the order they ran, when a step runs more than once or
     /// steps are skipped.
     attempts: Option<Vec<String>>,
+    /// The traces the requests of steps must belong to.
+    #[serde(default)]
+    traces: IndexMap<String, String>,
     #[serde(default)]
     outputs: IndexMap<String, Value>,
     /// Text the failed criteria of a step must contain.
@@ -116,6 +119,7 @@ async fn run_case(file: &Path) -> Result<(), String> {
             false => SchemaCheck::On,
         },
         exchanges: None,
+        traceparent: true,
     };
     let mut inputs = case.inputs.unwrap_or(Value::Object(Default::default()));
     if let Some(map) = inputs.as_object_mut() {
@@ -154,6 +158,13 @@ async fn run_case(file: &Path) -> Result<(), String> {
             case.expect.outputs,
             serde_json::to_string_pretty(&report).unwrap()
         ));
+    }
+    for (id, trace) in &case.expect.traces {
+        let step = report.steps.iter().find(|s| s.step_id == *id);
+        let found = step.and_then(|s| s.span).map(|s| s.trace_id.to_string());
+        if found.as_ref() != Some(trace) {
+            return Err(format!("step {id}: expected trace {trace}, got {found:?}"));
+        }
     }
     for (id, reason) in &case.expect.reasons {
         let failed = report.steps.iter().filter(|s| s.step_id == *id);

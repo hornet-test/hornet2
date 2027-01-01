@@ -185,6 +185,7 @@ mod tests {
             status_code: None,
             duration_ms: 1500,
             resent: false,
+            span: None,
             elapsed: std::time::Duration::ZERO,
             criteria: Vec::new(),
             outputs: IndexMap::new(),

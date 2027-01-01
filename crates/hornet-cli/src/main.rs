@@ -75,6 +75,11 @@ enum Command {
         /// Longest time to wait for a response, unless the step sets a `timeout`.
         #[arg(long, value_parser = parse_duration, default_value = "60s")]
         timeout: Duration,
+        /// Do not send a `traceparent` header. Without this option every
+        /// request has one, so that the traces of the services it reached can
+        /// be found by the trace id in the results.
+        #[arg(long)]
+        no_traceparent: bool,
         /// Output format.
         #[arg(long, value_enum, default_value_t = RunFormat::Text)]
         format: RunFormat,
@@ -211,6 +216,7 @@ fn main() -> ExitCode {
             no_schema_check,
             no_additional_properties,
             timeout,
+            no_traceparent,
             format,
             junit,
             har,
@@ -226,6 +232,7 @@ fn main() -> ExitCode {
                 timeout: Some(timeout),
                 schema_check: schema_check(!no_schema_check, no_additional_properties),
                 exchanges: har.is_some().then(Default::default),
+                traceparent: !no_traceparent,
             };
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
@@ -378,6 +385,9 @@ fn print_report(r: &WorkflowReport, indent: &str) {
         }
         if let Some(e) = &s.error {
             println!("{indent}      error: {e}");
+        }
+        if let (false, Some(span)) = (s.passed, &s.span) {
+            println!("{indent}      trace: {}", span.trace_id);
         }
     }
     if let Some(t) = &r.transferred_to {

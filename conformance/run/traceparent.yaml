@@ -1,0 +1,28 @@
+# Every request has a W3C `traceparent` header that hornet adds. A step that
+# sets one itself keeps it, and is reported with the trace it names.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: trace, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: petstore, url: ../resolve/petstore.openapi.yaml }
+  workflows:
+    - workflowId: trace
+      steps:
+        - stepId: own
+          operationId: getPet
+          parameters:
+            - { name: petId, in: path, value: "1" }
+            - name: Traceparent
+              in: header
+              value: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+workflowId: trace
+exchanges:
+  - request:
+      method: GET
+      path: /pets/1
+      headers: { traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 }
+    response: { status: 200, body: { id: 1, name: Rex } }
+expect:
+  passed: true
+  steps: { own: true }
+  traces: { own: 4bf92f3577b34da6a3ce929d0e0e4736 }

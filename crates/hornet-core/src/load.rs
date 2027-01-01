@@ -553,6 +553,7 @@ pub async fn run_load(
             timeout: Some(opts.timeout),
             schema_check: opts.schema_check,
             exchanges: None,
+            traceparent: false,
         });
     }
 
