@@ -1016,6 +1016,88 @@ workflows:
 }
 
 #[tokio::test]
+async fn spans_follow_nested_workflows_and_goto() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let collector = MockServer::start().await;
+    Mock::given(path("/v1/traces"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&collector)
+        .await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-otlp-nested");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("api.yaml"),
+        "openapi: 3.1.0\ninfo: {title: t, version: '1'}\npaths: {}\n",
+    )
+    .unwrap();
+    // Nothing listens on port 1.
+    let src = r#"arazzo: 1.1.0
+info: { title: t, version: 1.0.0 }
+sourceDescriptions: [{ name: api, url: api.yaml }]
+workflows:
+  - workflowId: outer
+    steps:
+      - stepId: call
+        workflowId: inner
+        onFailure: [{ name: on, type: goto, workflowId: other }]
+  - workflowId: inner
+    steps:
+      - stepId: refused
+        x-operation: { url: "http://127.0.0.1:1/x?access_token=tok-5f1e7a9c22", method: get }
+  - workflowId: other
+    steps:
+      - stepId: own
+        x-operation: { url: "SERVER/own", method: get }
+        parameters: [{ name: traceparent, in: header, value: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01 }]
+        successCriteria: [{ condition: $response.header.missing == 'x' }]
+"#;
+    let file = dir.join("w.arazzo.yaml");
+    std::fs::write(&file, src.replace("SERVER", &server.uri())).unwrap();
+    let (file, to) = (file.to_str().unwrap(), collector.uri());
+    let (code, out, _) = hornet_exit(&["run", file, "-w", "outer", "--otlp-endpoint", &to]);
+    assert_eq!(code, Some(1), "{out}");
+
+    let got = collector.received_requests().await.unwrap();
+    let text = String::from_utf8_lossy(&got[0].body);
+    assert!(!text.contains("tok-5f1e7a9c22"), "{text}");
+    let body: serde_json::Value = got[0].body_json().unwrap();
+    let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"].clone();
+    let spans = spans.as_array().unwrap();
+    // Each span with the one it is in, and why it failed.
+    let name = |id: &serde_json::Value| {
+        let parent = spans.iter().find(|s| s["spanId"] == *id);
+        parent.map_or("", |s| s["name"].as_str().unwrap())
+    };
+    let tree: Vec<(&str, &str)> = spans
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), name(&s["parentSpanId"])))
+        .collect();
+    let expected = [
+        ("outer", ""),
+        ("call", "outer"),
+        ("inner", "call"),
+        ("refused", "inner"),
+        ("other", "outer"),
+        ("own", "other"),
+    ];
+    assert_eq!(tree, expected);
+    let why = |i: usize| spans[i]["status"]["message"].as_str().unwrap();
+    assert_eq!(why(1), "workflow `inner` failed");
+    assert!(why(3).starts_with("request failed: "), "{}", why(3));
+    assert!(why(5).contains("$response.header.missing"), "{}", why(5));
+    assert!(spans[3]["attributes"].to_string().contains("_OTHER"));
+    // The step's own header names a span of another trace.
+    let link = &spans[5]["links"][0];
+    assert_eq!(link["traceId"], "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(link["spanId"], "b7ad6b7169203331");
+    assert_ne!(spans[5]["spanId"], link["spanId"]);
+}
+
+#[tokio::test]
 async fn sends_spans_over_otlp() {
     let server = server().await;
     let collector = MockServer::start().await;
@@ -1081,4 +1163,8 @@ async fn sends_spans_over_otlp() {
     assert!(err.contains("could not send spans"), "{err}");
     let (code, _) = run("id=1", &["--otlp-endpoint", "localhost:4318"], &[]);
     assert_eq!(code, Some(2));
+    let env = [("OTEL_EXPORTER_OTLP_ENDPOINT", "localhost:4318")];
+    let (code, err) = run("id=1", &[], &env);
+    assert_eq!(code, Some(0));
+    assert!(err.contains("warning: no spans are sent"), "{err}");
 }
