@@ -860,3 +860,94 @@ async fn requests_carry_a_trace_that_failures_name() {
     assert_ne!(failed, id("traceId"));
     assert_eq!(sent[2], None);
 }
+
+#[tokio::test]
+async fn writes_an_html_report() {
+    let server = MockServer::start().await;
+    let on = |m: &str, p: &str, status: u16, body: serde_json::Value| {
+        let response = ResponseTemplate::new(status).set_body_json(body);
+        Mock::given(method(m)).and(path(p)).respond_with(response)
+    };
+    let token = serde_json::json!({"access_token": "tok-5f1e7a9c22"});
+    on("POST", "/login", 200, token).mount(&server).await;
+    let busy = serde_json::json!({"error": "busy"});
+    on("GET", "/me", 503, busy)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let echo = serde_json::json!({"note": "<script>x</script> tok-5f1e7a9c22"});
+    on("GET", "/me", 500, echo).mount(&server).await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-html");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("api.yaml"),
+        "openapi: 3.1.0\ninfo: {title: t, version: '1'}\npaths:\n  /login: {post: {operationId: login}}\n  /me: {get: {operationId: me}}\n",
+    )
+    .unwrap();
+    let src = r#"arazzo: 1.1.0
+info: { title: Shop & co, version: 1.0.0 }
+sourceDescriptions: [{ name: api, url: api.yaml }]
+workflows:
+  - workflowId: sign-in
+    steps:
+      - stepId: login
+        operationId: login
+        requestBody: { payload: { user: al, password: $inputs.password } }
+        outputs: { token: $response.body#/access_token }
+    outputs: { token: $steps.login.outputs.token }
+  - workflowId: w
+    steps:
+      - stepId: call
+        workflowId: sign-in
+        parameters: [{ name: password, value: $inputs.password }]
+      - stepId: me
+        operationId: me
+        onFailure: [{ name: again, type: retry }]
+"#;
+    let file = dir.join("w.arazzo.yaml");
+    std::fs::write(&file, src).unwrap();
+    let html = dir.join("r.html");
+    let (html, uri) = (html.to_str().unwrap(), server.uri());
+    let run = |url: &str| {
+        hornet_exit(&[
+            "run",
+            file.to_str().unwrap(),
+            "-w",
+            "w",
+            "--base-url",
+            &uri,
+            "-i",
+            "password=pass-0091",
+            "--html",
+            html,
+            "--trace-url",
+            url,
+        ])
+    };
+    let (code, out, err) = run("http://traces.test/{traceId}?span={spanId}&a");
+    assert_eq!(code, Some(1), "{out}{err}");
+    let page = std::fs::read_to_string(html).unwrap();
+    for secret in ["tok-5f1e7a9c22", "pass-0091", "<script"] {
+        assert!(!page.contains(secret), "{secret} in {page}");
+    }
+    let requests = server.received_requests().await.unwrap();
+    let last = requests[2].headers.get("traceparent").unwrap();
+    let ids: Vec<&str> = last.to_str().unwrap().split('-').collect();
+    let link = format!("http://traces.test/{}?span={}&", ids[1], ids[2]);
+    assert!(out.contains(&format!("trace: {link}a")), "{out}");
+    for part in [
+        "<title>Shop &amp; co</title>",
+        "<h2>sign-in</h2>",
+        "&lt;script&gt;x&lt;/script&gt; masked-",
+        "✗ handled",
+        &format!("href=\"{}amp;a\"", link),
+    ] {
+        assert!(page.contains(part), "{part} not in {page}");
+    }
+    // Only the run that failed the workflow is open.
+    assert_eq!(page.matches("<details class=\"step\" open>").count(), 1);
+
+    for bad in ["javascript:{traceId}", "http://traces.test/"] {
+        assert_eq!(run(bad).0, Some(2), "{bad}");
+    }
+}

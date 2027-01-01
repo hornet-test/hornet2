@@ -21,6 +21,10 @@ inputs:
     description: Path of the JUnit XML report to write.
     required: false
     default: ""
+  html:
+    description: Path of the HTML report to write.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -61,4 +65,5 @@ runs:
         HORNET_INPUTS: ${{ inputs.inputs }}
         HORNET_BASE_URL: ${{ inputs.base-url }}
         HORNET_JUNIT: ${{ inputs.junit }}
+        HORNET_HTML: ${{ inputs.html }}
       run: bash "$ACTION_PATH/action.sh"

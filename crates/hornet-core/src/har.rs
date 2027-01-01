@@ -41,17 +41,51 @@ pub struct ResponseData {
 
 /// The HAR document of `exchanges`, in order, with credentials masked.
 pub fn to_har(exchanges: &[Exchange]) -> Value {
-    let mut mask = Mask::default();
-    for e in exchanges {
-        mask.learn(e);
-    }
-    document(exchanges, Some(&mut mask))
+    document(exchanges, Some(&mut Masker::new(exchanges).0))
 }
 
 /// The HAR document with credentials as they were sent. Only for handing to
 /// `import_har` in memory, which needs to see them to leave them out.
 pub fn to_unmasked_har(exchanges: &[Exchange]) -> Value {
     document(exchanges, None)
+}
+
+/// Masks credentials like [`to_har`] does, for reports that show parts of it.
+pub struct Masker(Mask);
+
+impl Masker {
+    /// Knows the credentials in `exchanges`.
+    pub fn new(exchanges: &[Exchange]) -> Self {
+        let mut mask = Mask::default();
+        for e in exchanges {
+            mask.learn(e);
+        }
+        Masker(mask)
+    }
+
+    /// The HAR entry of an exchange.
+    pub fn entry(&mut self, e: &Exchange) -> Value {
+        entry(e, Some(&mut self.0))
+    }
+
+    pub fn url(&mut self, url: &Url) -> String {
+        let mut url = url.clone();
+        self.0.url(&mut url);
+        url.into()
+    }
+
+    /// A value, such as a step output, masked whole if its name says that it
+    /// is a credential.
+    pub fn value(&mut self, name: &str, value: &Value) -> Value {
+        let mut value = value.clone();
+        self.0.json(&mut value, is_secret(name));
+        value
+    }
+
+    /// Text without the credentials known so far.
+    pub fn text(&self, text: &str) -> String {
+        self.0.search(text)
+    }
 }
 
 fn document(exchanges: &[Exchange], mut mask: Option<&mut Mask>) -> Value {
@@ -416,7 +450,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// ISO 8601 in UTC with milliseconds.
-fn timestamp(t: SystemTime) -> String {
+pub fn timestamp(t: SystemTime) -> String {
     let ms = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let (days, s) = (ms / 86_400_000, ms / 1000 % 86_400);
     // Days since 0000-03-01, in years that start in March.

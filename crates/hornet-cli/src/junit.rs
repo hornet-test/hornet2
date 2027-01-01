@@ -156,7 +156,8 @@ fn secs(ms: u64) -> String {
     format!("{:.3}", ms as f64 / 1000.0)
 }
 
-fn escape(s: &str) -> String {
+/// Also right for HTML.
+pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -186,6 +187,8 @@ mod tests {
             duration_ms: 1500,
             resent: false,
             span: None,
+            started: std::time::SystemTime::now(),
+            exchange: None,
             elapsed: std::time::Duration::ZERO,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
