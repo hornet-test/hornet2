@@ -19,6 +19,7 @@ use crate::openapi::Sources;
 use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
 use crate::schema::SchemaCheck;
+use crate::think::{Pauses, Think};
 use crate::threshold::{Threshold, ThresholdResult, find_step};
 
 /// A workflow to put load on with.
@@ -70,6 +71,10 @@ pub struct LoadOptions {
     /// first time, such as a login. Later iterations use their outputs and the
     /// cookies so far. After a failed iteration the VU starts afresh.
     pub once: Vec<String>,
+    /// How long to wait after steps, like users who read and type. With a
+    /// number of VUs this includes the last step of an iteration. Iterations
+    /// that wait when the profile ends are left there and count as interrupted.
+    pub think: Vec<Think>,
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
@@ -109,8 +114,11 @@ pub struct StepStats {
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowStats {
+    /// Finished iterations.
     pub iterations: u64,
     pub failed: u64,
+    /// Iterations that the end of the run left unfinished.
+    pub interrupted: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,7 +137,8 @@ pub struct LoadReport {
     pub failed_iterations: u64,
     /// Iterations a rate asked for that no VU was free to start.
     pub dropped_iterations: u64,
-    /// Iterations under way when the run was stopped; not counted elsewhere.
+    /// Iterations under way when the run was stopped, or waiting between steps
+    /// when it ended. They count neither as finished nor as failed.
     pub interrupted_iterations: u64,
     /// Steps that sent a request.
     pub requests: u64,
@@ -192,11 +201,15 @@ impl Stats {
         }
     }
 
-    fn add(&mut self, report: &WorkflowReport) {
+    fn add(&mut self, report: &WorkflowReport, left: bool) {
         let id = report.workflow_id.clone();
         let w = self.workflows.entry(id).or_default();
-        w.iterations += 1;
-        w.failed += u64::from(!report.passed);
+        if left {
+            w.interrupted += 1;
+        } else {
+            w.iterations += 1;
+            w.failed += u64::from(!report.passed);
+        }
         self.workflow(report);
     }
 
@@ -259,6 +272,7 @@ impl Stats {
             let w = self.workflows.entry(id).or_default();
             w.iterations += stats.iterations;
             w.failed += stats.failed;
+            w.interrupted += stats.interrupted;
         }
         self.resent += other.resent;
         for (id, times) in other.steps {
@@ -306,9 +320,9 @@ struct Schedule {
 }
 
 impl Schedule {
-    /// Waits until VU number `vu` should start an iteration; false when it has
-    /// none left.
-    async fn wait(&self, vu: usize) -> bool {
+    /// Waits until VU number `vu` should start an iteration, with a number of
+    /// VUs at least for `pause`; false when it has none left.
+    async fn wait(&self, vu: usize, pause: Duration) -> bool {
         let by_rate = self.profile.max_vus().is_none();
         loop {
             let now = self.started.elapsed().as_secs_f64();
@@ -316,7 +330,7 @@ impl Schedule {
                 self.profile
                     .start_of(self.next.fetch_add(1, Ordering::Relaxed))
             } else {
-                self.profile.vu_active(vu, now)
+                self.profile.vu_active(vu, now + pause.as_secs_f64())
             };
             let Some(at) = at else {
                 return false;
@@ -442,6 +456,20 @@ impl Picker {
     }
 }
 
+/// The workflow and step an iteration ended with.
+fn last_step(report: &WorkflowReport) -> Option<(&str, &str)> {
+    match &report.transferred_to {
+        Some(target) => last_step(target),
+        None => {
+            let step = report.steps.last()?;
+            Some((&report.workflow_id, &step.step_id))
+        }
+    }
+}
+
+/// How long waiting iterations have to report when a run is stopped.
+const LEAVE_TIME: Duration = Duration::from_millis(200);
+
 /// Why a run ended with iterations under way.
 enum Cut {
     Stopped,
@@ -478,6 +506,13 @@ pub async fn run_load(
         .map(|step| find_step(&doc, &ids, step))
         .collect::<Result<_, _>>()
         .map_err(|why| format!("step to run once: {why}"))?;
+    let mut think = opts.think.clone();
+    for t in &mut think {
+        if let Some(step) = &t.step {
+            let found = find_step(&doc, &ids, step);
+            t.step = Some(found.map_err(|why| format!("think time: {why}"))?);
+        }
+    }
     if !once.is_empty() && inputs.rows > 1 && opts.assign != Assign::Vu {
         return Err("steps can run once only when each VU keeps its row of data".into());
     }
@@ -503,6 +538,8 @@ pub async fn run_load(
     }
 
     let started = Instant::now();
+    let end = started.checked_add(opts.profile.duration());
+    let pauses = Arc::new(Pauses::new(think, end));
     let schedule = Arc::new(Schedule {
         started,
         profile: opts.profile.clone(),
@@ -516,13 +553,15 @@ pub async fn run_load(
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
         let (schedule, picker, inputs) = (schedule.clone(), picker.clone(), inputs.clone());
         let (workflows, begun, once) = (workflows.clone(), begun.clone(), once.clone());
+        let pauses = pauses.clone();
         vus.spawn(async move {
             // Workflows that stay logged in must not share their cookies.
             let pools = if once.is_empty() { 1 } else { workflows.len() };
             let sessions: Vec<SessionPool> = (0..pools)
-                .map(|_| SessionPool::with_once(once.clone()))
+                .map(|_| SessionPool::new(once.clone(), pauses.clone()))
                 .collect();
-            while schedule.wait(vu).await {
+            let mut pause = Duration::ZERO;
+            while schedule.wait(vu, pause).await {
                 let Some((row, n)) = inputs.next(vu, started) else {
                     break;
                 };
@@ -532,10 +571,15 @@ pub async fn run_load(
                 let inputs = inputs.of(w, row, n);
                 let sessions = &sessions[picked % pools];
                 let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, sessions).await;
+                let last = last_step(&report);
+                pause = last.map_or(Duration::ZERO, |(w, s)| pauses.after(w, s));
                 shards[vu % SHARDS]
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .add(&report);
+                    .add(&report, sessions.left());
+                if sessions.left() {
+                    break;
+                }
                 // Lets the run end even if no step had to wait for anything.
                 tokio::task::yield_now().await;
             }
@@ -554,6 +598,12 @@ pub async fn run_load(
             () = &mut grace_over => break Some(Cut::GraceOver),
         }
     };
+    if matches!(cut, Some(Cut::Stopped)) && !pauses.is_empty() {
+        // Most iterations are at a wait: lets them report the steps so far.
+        pauses.stop();
+        let all_left = async { while vus.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(LEAVE_TIME, all_left).await;
+    }
     let seconds = started.elapsed().as_secs_f64();
     vus.shutdown().await;
 
@@ -563,14 +613,16 @@ pub async fn run_load(
         total.merge(std::mem::replace(&mut *stats, Stats::new()));
     }
     let stopped = matches!(cut, Some(Cut::Stopped));
-    let mut interrupted_iterations = 0;
     for (w, begun) in workflows.iter().zip(begun.iter()) {
-        let finished = total.workflows.get(&w.id).map_or(0, |w| w.iterations);
-        let unfinished = begun.load(Ordering::Relaxed) - finished;
+        let begun = begun.load(Ordering::Relaxed);
+        if begun == 0 {
+            continue;
+        }
+        let stats = total.workflows.entry(w.id.clone()).or_default();
+        let unfinished = begun - stats.iterations - stats.interrupted;
         if stopped {
-            interrupted_iterations += unfinished;
+            stats.interrupted += unfinished;
         } else if unfinished > 0 {
-            let stats = total.workflows.entry(w.id.clone()).or_default();
             stats.iterations += unfinished;
             stats.failed += unfinished;
             let message = format!("{}: not finished {:?} after the end", w.id, opts.grace);
@@ -583,6 +635,7 @@ pub async fn run_load(
         None => opts.profile.planned(),
     };
     let iterations = total.workflows.values().map(|w| w.iterations).sum();
+    let interrupted_iterations = total.workflows.values().map(|w| w.interrupted).sum();
     let (mut passed, mut failed) = (histogram(), histogram());
     for step in total.steps.values() {
         passed += &step.passed;
@@ -600,7 +653,8 @@ pub async fn run_load(
         failed_iterations: total.workflows.values().map(|w| w.failed).sum(),
         dropped_iterations: due
             .unwrap_or(0)
-            .saturating_sub(iterations + interrupted_iterations),
+            .saturating_sub(iterations)
+            .saturating_sub(interrupted_iterations),
         interrupted_iterations,
         requests,
         resent_requests: total.resent,

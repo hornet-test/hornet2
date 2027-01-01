@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -29,6 +30,7 @@ use crate::model::{
 use crate::openapi::Sources;
 use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
 use crate::schema::SchemaCheck;
+use crate::think::Pauses;
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -93,6 +95,10 @@ pub(crate) struct SessionPool {
     /// login. With any, cookies are kept too, until a run fails.
     once: Vec<String>,
     done: Mutex<IndexMap<String, Done>>,
+    /// Waits between steps.
+    pauses: Option<Arc<Pauses>>,
+    /// Set when a run was left at a wait, because the load run ends.
+    left: AtomicBool,
 }
 
 /// What a step that is not repeated leaves to later runs.
@@ -106,9 +112,10 @@ struct Done {
 }
 
 impl SessionPool {
-    pub(crate) fn with_once(once: Vec<String>) -> Self {
+    pub(crate) fn new(once: Vec<String>, pauses: Arc<Pauses>) -> Self {
         SessionPool {
             once,
+            pauses: Some(pauses),
             ..SessionPool::default()
         }
     }
@@ -131,6 +138,21 @@ impl SessionPool {
         };
         lock(&self.used).push(session.clone());
         Ok(session)
+    }
+
+    /// Waits after a step; false when the run is to be left there.
+    async fn pause(&self, workflow: &Workflow, step: &Step) -> bool {
+        let Some(pauses) = &self.pauses else {
+            return true;
+        };
+        let go_on = pauses.wait(&workflow.workflow_id, &step.step_id).await;
+        self.left.fetch_or(!go_on, Ordering::Relaxed);
+        go_on
+    }
+
+    /// Whether the last run was left before its end.
+    pub(crate) fn left(&self) -> bool {
+        self.left.load(Ordering::Relaxed)
     }
 
     /// Makes the sessions of a run ready for the next one.
@@ -365,7 +387,15 @@ impl<'a> Ctx<'a> {
                     index = done.next;
                     continue;
                 }
-                let sr = self.step(workflow, step, &mut rt, &scope).await;
+                let mut sr = self.step(workflow, step, &mut rt, &scope).await;
+                if self.sessions.left() {
+                    // The step called a workflow that was left. That alone is
+                    // no failure.
+                    sr.error = None;
+                    sr.criteria.clear();
+                    report.steps.push(sr);
+                    return report;
+                }
                 let passed = sr.passed;
                 report.steps.push(sr);
                 let next = match self.next(workflow, step, index, passed, &rt, &mut retries) {
@@ -384,6 +414,15 @@ impl<'a> Ctx<'a> {
                         next: *next,
                     };
                     lock(&self.sessions.done).insert(path.clone(), done);
+                }
+                let goes_on = match &next {
+                    Next::Step(i) => *i < workflow.steps.len(),
+                    Next::Transfer(_) => true,
+                    // A retry says itself how long to wait.
+                    Next::End { .. } | Next::Retry { .. } => false,
+                };
+                if goes_on && !self.sessions.pause(workflow, step).await {
+                    return report;
                 }
                 match next {
                     Next::Step(i) => index = i,

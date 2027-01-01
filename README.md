@@ -85,7 +85,7 @@ hornet load my-workflows.arazzo.yaml -w checkout --vus 200 --rate 100 --format j
 hornet load my-workflows.arazzo.yaml -w checkout --rate 100 --threshold 'p95<500ms' --threshold 'errors<1%'
 hornet load my-workflows.arazzo.yaml -w browse=9 -w checkout=1 --rate 100
 hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
-hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50 --once login
+hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50 --once login --think 1s-3s
 hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.com'
 ```
 
@@ -106,6 +106,10 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
   - 反復が失敗すると、その VU は次の反復でログインからやり直します。トークンの期限が切れても続けられます
   - `--data` と使うときは `--data-per vu` が必要です。`--unique` の値は初回だけのステップに渡したものも次の反復で変わるので、後のステップでは入力ではなく outputs を使ってください
   - `-w` で混ぜるときは、ワークフローごとにログインします。`--mix-from` の比率は、初回だけのステップも毎回実行するものとして決めます
+- `--think 1s-3s` で、ステップの後に 1〜3 秒のばらついた待ち時間を入れます。`2s` なら一定です。`--think list:5s-10s` のように、ステップごとにも指定できます（繰り返し可）。待ち時間は応答時間に入りません
+  - 待ち時間を入れると、VU 数が同時に使っている利用者の数に近くなります。入れなければ、各 VU は休まず送り続けます
+  - VU 数で流すときは、次の反復までも待ちます。`--rate` では次の反復の開始時刻が決まっているので、反復の最後では待ちません
+  - 終了時刻までに次のステップへ進めない反復は、そこでやめます。終わった反復にも失敗にも数えず、やめた数（`interruptedIterations`）を出します
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です。130 = 途中で止めた
 

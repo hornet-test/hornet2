@@ -11,7 +11,7 @@ use hornet_core::mix::captured_mix;
 use hornet_core::profile::parse_duration;
 use hornet_core::{
     ArazzoDocument, Assign, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Stage, Target,
-    Threshold, run_load,
+    Think, Threshold, run_load,
 };
 
 #[derive(Args)]
@@ -47,6 +47,11 @@ pub struct LoadArgs {
     /// After a failed iteration the user runs it again.
     #[arg(long, value_name = "STEP")]
     once: Vec<String>,
+    /// Time to wait after each step, like a user who reads and types: `2s`, or
+    /// `1s-3s` for a random time in between. `list:5s-10s` sets it for one step
+    /// (repeatable).
+    #[arg(long, value_name = "[STEP:]TIME")]
+    think: Vec<Think>,
     /// Send every request to this base URL instead of the OpenAPI servers.
     #[arg(long)]
     base_url: Option<String>,
@@ -141,6 +146,9 @@ pub fn run(args: LoadArgs) -> ExitCode {
             report.dropped_iterations
         );
     }
+    if report.iterations == 0 && report.interrupted_iterations > 0 && !report.stopped {
+        eprintln!("warning: no iteration finished; raise --duration above the time one takes");
+    }
     if report.data_used_up {
         eprintln!("the run ended early: every row of the data was used");
     }
@@ -208,6 +216,7 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         },
         unique: args.unique,
         once: args.once,
+        think: args.think,
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
@@ -292,6 +301,11 @@ fn print_report(r: &LoadReport) {
     if r.stopped {
         println!(
             "stopped before the end; {} iterations under way are not counted",
+            r.interrupted_iterations
+        );
+    } else if r.interrupted_iterations > 0 {
+        println!(
+            "{} iterations were between steps at the end and are not counted",
             r.interrupted_iterations
         );
     }

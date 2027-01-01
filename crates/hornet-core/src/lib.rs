@@ -20,6 +20,7 @@ pub mod respect;
 pub mod run;
 pub mod runtime;
 mod schema;
+pub mod think;
 pub mod threshold;
 pub mod validate;
 
@@ -32,5 +33,6 @@ pub use profile::{Profile, Stage, Target};
 pub use run::{RunOptions, StepReport, WorkflowReport, run_workflow};
 pub use runtime::Runtime;
 pub use schema::SchemaCheck;
+pub use think::Think;
 pub use threshold::{Threshold, ThresholdResult};
 pub use validate::{Code, Diagnostic, Severity, has_errors, validate};
