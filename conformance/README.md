@@ -51,7 +51,7 @@ the mock server's.
 
 One labelled HAR case per `*.yaml`; the capture is named by `har` (fixtures
 live in `captures/`). Optional fields are `origins`, `openapi` (relative to
-`conformance/import/`) and `workflowId`. `expect` gives the exact `steps`
+`conformance/import/`), `workflowId` and `keepPages`. `expect` gives the exact `steps`
 count, `dependencies` as `{consumer, producer, output}`, the ordered `inputs`,
 and `forbidden` strings that must not appear in any output (Arazzo, generated
 OpenAPI, warnings). Optional checks are `warnings_contain`, `skipped` reason

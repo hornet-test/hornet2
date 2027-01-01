@@ -123,7 +123,7 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
 `hornet record` は手元に立つ記録用のリバースプロキシです。ブラウザ・アプリ・既存のテストの接続先をプロキシに向けると、通った通信からワークフローを作ります。
 
 ```bash
-hornet record --target https://api.example.com -o flow.arazzo.yaml [--har flow.har] [--listen 127.0.0.1:4010] [--openapi FILE] [--workflow-id ID] [--force]
+hornet record --target https://api.example.com -o flow.arazzo.yaml [--har flow.har] [--listen 127.0.0.1:4010] [--openapi FILE] [--workflow-id ID] [--keep-pages] [--force]
 ```
 
 - Ctrl-C か SIGTERM で記録を止め、`-o` には `hornet import har` と同じ Arazzo と OpenAPI を、`--har` には秘密の値を伏せた HAR を書きます。どちらか一方は必須です。取り込みに失敗したときは、`--har` がなくても伏せた HAR を `flow.arazzo.recorded.har` に残します
@@ -135,13 +135,13 @@ hornet record --target https://api.example.com -o flow.arazzo.yaml [--har flow.h
 `hornet import har` は HAR キャプチャから実行できる Arazzo ワークフローと、必要な OpenAPI 3.1 文書（QUERY メソッドを含むときは 3.2）を作ります。
 
 ```bash
-hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin ORIGIN]... [--workflow-id ID] [--force]
+hornet import har capture.har -o petstore.arazzo.yaml [--openapi FILE] [--origin ORIGIN]... [--workflow-id ID] [--keep-pages] [--force]
 ```
 
 - 出力は `OUT.arazzo.yaml` と、`--openapi` で説明できなかったリクエストの `<stem>.openapi.yaml`（複数 origin のときは origin ごとに 1 つ）。既存ファイルは `--force` がないと上書きしません。HAR と `--openapi` のファイルそのものには `--force` でも書き込みません。既定の生成名が `--openapi` のファイルと重なるときは `<stem>.captured.openapi.yaml` を使い、`-o` が入力ファイルを指すときは終了コード 2 で止まります
 - 元の OpenAPI を渡すと、method + path テンプレート + server のベースパスで一致するリクエストはその operation を使い、生成文書には差分だけが入ります。すべて一致すれば生成文書は書きません。キャプチャした origin が文書の絶対 server と 1 つでも一致するときは、一致する origin のリクエストだけをその文書に照合します。どれも一致しないとき（ステージング環境のキャプチャなど）は照合を許しますが、`--base-url` を指定しない限り文書の server へ送られることを警告します
 - 応答（途中のリダイレクトを含む）が設定した Cookie を後のリクエストが送っているときは、ワークフローに `x-cookie-jar: true` を付け、その Cookie はステップに書きません。応答が設定していない Cookie は入力にします
-- HTML ページは、後のリクエストが使う Cookie や CSRF トークンなどを最初に渡しているときだけステップとして残します。トークンは xpath の Selector（`//input[@name='_csrf']/@value` など）で取り出し、`$steps.<step>.outputs.<name>` で渡します
+- HTML ページは、後のリクエストが使う Cookie や CSRF トークンなどを最初に渡しているときだけステップとして残します。画面の表示も負荷試験などで再現したいときは、`--keep-pages` で GET の HTML ページをすべて残します（画像やスクリプトは残しません）。トークンは xpath の Selector（`//input[@name='_csrf']/@value` など）で取り出し、`$steps.<step>.outputs.<name>` で渡します
 - 同じリクエストの Cookie と同じ値（URL デコード後）のヘッダーは、Angular・axios・Laravel などの CSRF 対策とみなして `x-from-cookie` で渡します。Cookie を除いた HAR では値を比べられないので、慣例の名前（`X-XSRF-TOKEN` は `XSRF-TOKEN` Cookie、Django の `X-CSRFToken` は `csrftoken` Cookie）だけを Cookie から取るものとし、最初のページもステップとして残します
 - 静的ファイル（上の条件に当たらない HTML を含む）と拡張子によるスキップは GET / HEAD にだけ適用し、拡張子の判定は応答に MIME タイプがないときだけ使います。CORS プリフライト、WebSocket、応答のないエントリ、GET で受け取るイベントストリーム（`text/event-stream`。画面を閉じるまで終わらないため）も飛ばします。リダイレクトは開始時刻順で直後に続く Location のエントリと、リダイレクトが示すメソッド（303 と POST の 301/302 は GET など）が一致するときだけまとめて最終応答にします。条件付きリクエストのヘッダー（`If-Match` 以外の `If-*`）と `Accept: */*` は落とし、304 の応答は「本文不明の 200」を期待するステップにします。使える開始時刻がないエントリはファイル内の順序を保ったまま末尾に回します
 - 前の応答にあった値が後のリクエストのパス・クエリ・ヘッダー（`Authorization` の `<scheme> <credential>`。`Basic` 以外は scheme の文字列を残す）・Cookie・JSON ボディ・フォームに現れると、`$steps.<step>.outputs.<name>` の参照にします。JSON の文字列フィールドには `{$steps...}` の埋め込み式を使って文字列のまま渡します。名前が一致しなくても、UUID・6 桁以上の数値・トークン・英数字混在の ID・メールアドレスのような識別子らしい値はつなぎます。情報の少ない値は名前と文脈が一致するだけでは足りず、名前の末尾が `id`・`uuid`・`key`・`code`・`slug`・`ref`・`cursor`・`number`・`no` などの識別子を表す場合に限ってつなぎます。そのため数量・フラグ・状態・地域・`page`・`limit` は同じ名前でもリテラルのままです。`id` は囲んでいるオブジェクト／配列のキー（`data`・`items`・`results` のような入れ物の名前は飛ばします。JSON:API では `type`）、なければ生成側リクエストのパスの最後のパラメーター以外のセグメント（単数形）を文脈として持ちます。リソースを指す値は、そのリソースの別の識別子ともつなぎます（`/issues/42` と `number`、`build: 318` と `build.number`、`/articles/hello-world` と `slug`）。ID を `entry_ids: [5, 8]` のようにまとめて送る値もつなぎます。パスに `/booking` があれば `bookingid` も ID とみなします。同じ値の `number` と `id` があるとき、URL には `number` を使います。`version` は読み取ったのと同じパスへ送り返すときだけつなぎます。長い数値は、生成側の名前が識別子を表すか名前が一致するときだけつなぎます（金額や件数の偶然の一致を避けるため）。この規則により、`GET /pets/1` の `1` が `GET /me` の `id` につながることはなく、普通のパス単語はパラメーター化されません（既知の秘密値と一致・包含するセグメントを除く）。クライアントが先に送った値のエコーはつなぎません

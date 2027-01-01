@@ -9,6 +9,7 @@
 - `hornet load --schema-check`: 負荷試験でも同じ照合をします（既定ではしません）
 - `hornet run --timeout`: 応答を待つ時間の上限です。既定は 60 秒です（ステップの `timeout` が優先）。**これまでは上限なしで待っていました**
 - `multipart/form-data` のフォームを送れます。`hornet import har` / `hornet record` も、ファイルを含まないフォームなら項目を残します
+- `hornet import har --keep-pages` / `hornet record --keep-pages`: 後のリクエストが値を使わない HTML ページの表示も、ステップとして残します。画面を返すアプリの負荷試験に使えます
 
 ### 修正
 

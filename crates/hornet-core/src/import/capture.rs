@@ -746,7 +746,7 @@ pub(crate) fn build_raw_steps(
         // login that lands on an HTML page is still part of the flow. The
         // file-extension rule only applies when the response has no MIME
         // type to judge by.
-        // Pages are decided on later, by `drop_unused_pages`.
+        // Pages are decided on at the end.
         let navigation = matches!(start.method.as_str(), "GET" | "HEAD");
         let html = matches!(resp_mime.as_str(), "text/html" | "application/xhtml+xml");
         let page = start.method == "GET" && html;
@@ -836,6 +836,9 @@ pub(crate) fn build_raw_steps(
             unmatched_redirect: unmatched,
         };
         out.push((step, page));
+    }
+    if opts.keep_pages {
+        return out.into_iter().map(|(step, _)| step).collect();
     }
     drop_unused_pages(out, skipped)
 }

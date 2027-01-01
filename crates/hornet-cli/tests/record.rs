@@ -208,3 +208,32 @@ fn refuses_before_recording() {
     assert_eq!(code, Some(2));
     assert!(err.contains("no request came through"), "{err}");
 }
+
+#[tokio::test]
+async fn keeps_pages_when_asked_to() {
+    let app = MockServer::start().await;
+    let page = ResponseTemplate::new(200).set_body_raw("<h1>About</h1>", "text/html");
+    let ok = ResponseTemplate::new(200).set_body_json(json!({"ok": true}));
+    for (at, response) in [("/about", page), ("/api/status", ok)] {
+        Mock::given(path(at))
+            .respond_with(response)
+            .mount(&app)
+            .await;
+    }
+    let dir = dir("record-keep-pages");
+    for (flag, steps) in [(None, 1), (Some("--keep-pages"), 2)] {
+        let out = dir.join(format!("{steps}.arazzo.yaml"));
+        let args: Vec<&str> = ["-o", out.to_str().unwrap()]
+            .into_iter()
+            .chain(flag)
+            .collect();
+        let recording = start(&app.uri(), &args);
+        for at in ["/about", "/api/status"] {
+            let url = format!("{}{at}", recording.base);
+            client().get(url).send().await.unwrap();
+        }
+        let (code, err) = recording.stop("-INT");
+        assert_eq!(code, Some(0), "{err}");
+        assert!(err.contains(&format!("imported {steps} step")), "{err}");
+    }
+}
