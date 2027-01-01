@@ -39,8 +39,14 @@ pub struct LoadOptions {
     /// When iterations start. A profile that sets a number of VUs has them
     /// start their next iteration as soon as the previous one ends.
     pub profile: Profile,
+    /// How long to wait for a response, unless the step sets a `timeout`.
+    pub timeout: Duration,
+    /// How long iterations may go on after the profile ends. Those that do not
+    /// finish in time are ended and count as failed.
+    pub grace: Duration,
     /// Limits the run has to meet. Unless one of them limits the errors of the
-    /// whole run, no iteration may fail.
+    /// whole run, no iteration may fail. Unless one limits dropped iterations,
+    /// a rate may drop less than 1% of them.
     pub thresholds: Vec<Threshold>,
     pub base_url: Option<String>,
     /// Ignore proxy settings.
@@ -67,8 +73,14 @@ pub struct Latency {
 pub struct StepStats {
     /// Step runs that failed, including those a retry made up for.
     pub failed: u64,
+    /// Responses by status code.
+    pub status_codes: BTreeMap<u16, u64>,
     #[serde(flatten)]
     pub latency: Latency,
+    /// Latency of the step runs that passed: failures are often much faster
+    /// or slower. Absent when none passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passed_latency: Option<Latency>,
 }
 
 /// How often a workflow ran as an iteration, not counting nested runs.
@@ -83,18 +95,27 @@ pub struct WorkflowStats {
 #[serde(rename_all = "camelCase")]
 pub struct LoadReport {
     pub workflows: IndexMap<String, WorkflowStats>,
-    /// Whether every threshold was met.
+    /// Whether the run went on to its end and met every threshold.
     pub passed: bool,
+    /// Whether the run was stopped before its end.
+    pub stopped: bool,
     pub thresholds: Vec<ThresholdResult>,
     pub seconds: f64,
     pub iterations: u64,
     pub failed_iterations: u64,
     /// Iterations a rate asked for that no VU was free to start.
     pub dropped_iterations: u64,
+    /// Iterations under way when the run was stopped; not counted elsewhere.
+    pub interrupted_iterations: u64,
     /// Steps that sent a request.
     pub requests: u64,
+    /// Requests sent once more because their connection closed.
+    pub resent_requests: u64,
     pub requests_per_second: f64,
     pub latency: Latency,
+    /// Like [`StepStats::passed_latency`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passed_latency: Option<Latency>,
     /// Results of the steps that sent requests, by `workflowId/stepId`.
     pub steps: IndexMap<String, StepStats>,
     /// Failure messages and how often each occurred.
@@ -107,10 +128,26 @@ const MAX_ERRORS: usize = 20;
 /// for histograms per VU.
 const SHARDS: usize = 16;
 
+struct StepTimes {
+    passed: Histogram<u64>,
+    failed: Histogram<u64>,
+    status_codes: BTreeMap<u16, u64>,
+}
+
+impl StepTimes {
+    fn new() -> Self {
+        StepTimes {
+            passed: histogram(),
+            failed: histogram(),
+            status_codes: BTreeMap::new(),
+        }
+    }
+}
+
 struct Stats {
     workflows: IndexMap<String, WorkflowStats>,
-    all: Histogram<u64>,
-    steps: IndexMap<String, (Histogram<u64>, u64)>,
+    steps: IndexMap<String, StepTimes>,
+    resent: u64,
     errors: BTreeMap<String, u64>,
 }
 
@@ -125,8 +162,8 @@ impl Stats {
     fn new() -> Self {
         Stats {
             workflows: IndexMap::new(),
-            all: histogram(),
             steps: IndexMap::new(),
+            resent: 0,
             errors: BTreeMap::new(),
         }
     }
@@ -158,11 +195,17 @@ impl Stats {
         }
         if s.method.is_some() {
             let us = (s.elapsed.as_micros() as u64).max(1);
-            self.all.saturating_record(us);
-            let new = || (histogram(), 0);
-            let (h, failed) = self.steps.entry(id.clone()).or_insert_with(new);
-            h.saturating_record(us);
-            *failed += u64::from(!s.passed);
+            let step = self.steps.entry(id.clone()).or_insert_with(StepTimes::new);
+            let times = match s.passed {
+                true => &mut step.passed,
+                false => &mut step.failed,
+            };
+            // Unlike `saturating_record`, this makes room for longer times.
+            times.record(us).expect("a histogram that grows");
+            if let Some(code) = s.status_code {
+                *step.status_codes.entry(code).or_insert(0) += 1;
+            }
+            self.resent += u64::from(s.resent);
         }
         if let Some(e) = &s.error {
             self.error(format!("{id}: {e}"));
@@ -170,7 +213,10 @@ impl Stats {
         for c in s.criteria.iter().filter(|c| !c.passed) {
             let why = c.error.iter().map(|e| format!(" ({e})"));
             let why: String = why.collect();
-            self.error(format!("{id}: criterion failed: {}{why}", c.condition));
+            let status = s.status_code.map(|code| format!(" (status {code})"));
+            let status = status.unwrap_or_default();
+            let what = &c.condition;
+            self.error(format!("{id}: criterion failed: {what}{status}{why}"));
         }
     }
 
@@ -190,11 +236,14 @@ impl Stats {
             w.iterations += stats.iterations;
             w.failed += stats.failed;
         }
-        self.all += other.all;
-        for (id, (h, failed)) in other.steps {
-            let step = self.steps.entry(id).or_insert_with(|| (histogram(), 0));
-            step.0 += h;
-            step.1 += failed;
+        self.resent += other.resent;
+        for (id, times) in other.steps {
+            let step = self.steps.entry(id).or_insert_with(StepTimes::new);
+            step.passed += times.passed;
+            step.failed += times.failed;
+            for (code, n) in times.status_codes {
+                *step.status_codes.entry(code).or_insert(0) += n;
+            }
         }
         for (message, n) in other.errors {
             self.count_error(message, n);
@@ -212,6 +261,13 @@ fn latency(h: &Histogram<u64>) -> Latency {
         p99: ms(h.value_at_quantile(0.99)),
         max: ms(h.max()),
     }
+}
+
+/// Latency of all runs and, if there are any, of those that passed.
+fn latencies(passed: &Histogram<u64>, failed: &Histogram<u64>) -> (Latency, Option<Latency>) {
+    let mut all = passed.clone();
+    all += failed;
+    (latency(&all), (!passed.is_empty()).then(|| latency(passed)))
 }
 
 /// An iteration of a rate that cannot start this long after it was due is
@@ -293,13 +349,22 @@ impl Picker {
     }
 }
 
+/// Why a run ended with iterations under way.
+enum Cut {
+    Stopped,
+    GraceOver,
+}
+
 /// Runs workflows under load. Iterations that are under way when the
-/// duration ends are finished and counted.
+/// duration ends are finished and counted, if that takes no longer than the
+/// grace period. When `stop` completes, the run ends at once and reports what
+/// it has so far.
 pub async fn run_load(
     doc: ArazzoDocument,
     sources: Sources,
     workflows: Vec<LoadWorkflow>,
     opts: &LoadOptions,
+    stop: impl Future<Output = ()>,
 ) -> Result<LoadReport, String> {
     if opts.vus == 0 {
         return Err("at least one VU is needed".into());
@@ -307,6 +372,9 @@ pub async fn run_load(
     let picker = Arc::new(Picker::new(&workflows)?);
     let ids: Vec<&str> = workflows.iter().map(|w| w.id.as_str()).collect();
     let mut thresholds = opts.thresholds.clone();
+    if opts.profile.max_vus().is_none() && !thresholds.iter().any(Threshold::limits_dropped) {
+        thresholds.push("dropped<1%".parse()?);
+    }
     for t in &mut thresholds {
         t.bind(&doc, &ids)?;
     }
@@ -317,7 +385,7 @@ pub async fn run_load(
         Arc::new((0..SHARDS).map(|_| Mutex::new(Stats::new())).collect());
     let mut clients = Vec::new();
     for _ in 0..opts.vus {
-        let mut builder = reqwest::Client::builder();
+        let mut builder = reqwest::Client::builder().timeout(opts.timeout);
         if opts.no_proxy {
             builder = builder.no_proxy();
         }
@@ -325,6 +393,7 @@ pub async fn run_load(
             base_url: opts.base_url.clone(),
             client: builder.build().map_err(|e| e.to_string())?,
             no_proxy: opts.no_proxy,
+            timeout: Some(opts.timeout),
             schema_check: opts.schema_check,
             exchanges: None,
         });
@@ -336,15 +405,20 @@ pub async fn run_load(
         profile: opts.profile.clone(),
         next: AtomicU64::new(0),
     });
+    // Iterations started of each workflow.
+    let begun: Arc<Vec<AtomicU64>> =
+        Arc::new(workflows.iter().map(|_| AtomicU64::new(0)).collect());
     let mut vus = tokio::task::JoinSet::new();
     for (vu, run_opts) in clients.into_iter().enumerate() {
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
         let (schedule, picker) = (schedule.clone(), picker.clone());
-        let workflows = workflows.clone();
+        let (workflows, begun) = (workflows.clone(), begun.clone());
         vus.spawn(async move {
             let sessions = SessionPool::default();
             while schedule.wait(vu).await {
-                let w = &workflows[picker.pick()];
+                let picked = picker.pick();
+                let w = &workflows[picked];
+                begun[picked].fetch_add(1, Ordering::Relaxed);
                 let inputs = w.inputs.clone();
                 let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, &sessions).await;
                 shards[vu % SHARDS]
@@ -354,37 +428,82 @@ pub async fn run_load(
             }
         });
     }
-    while let Some(joined) = vus.join_next().await {
-        joined.map_err(|e| format!("a virtual user stopped: {e}"))?;
-    }
+    let mut stop = std::pin::pin!(stop);
+    let longest = opts.profile.duration().saturating_add(opts.grace);
+    let mut grace_over = std::pin::pin!(tokio::time::sleep(longest));
+    let cut = loop {
+        tokio::select! {
+            joined = vus.join_next() => match joined {
+                Some(joined) => joined.map_err(|e| format!("a virtual user stopped: {e}"))?,
+                None => break None,
+            },
+            () = &mut stop => break Some(Cut::Stopped),
+            () = &mut grace_over => break Some(Cut::GraceOver),
+        }
+    };
     let seconds = started.elapsed().as_secs_f64();
+    vus.shutdown().await;
 
     let mut total = Stats::new();
     for shard in shards.iter() {
         let mut stats = shard.lock().unwrap_or_else(PoisonError::into_inner);
         total.merge(std::mem::replace(&mut *stats, Stats::new()));
     }
-    let planned = opts.profile.planned().unwrap_or(0);
+    let stopped = matches!(cut, Some(Cut::Stopped));
+    let mut interrupted_iterations = 0;
+    for (w, begun) in workflows.iter().zip(begun.iter()) {
+        let finished = total.workflows.get(&w.id).map_or(0, |w| w.iterations);
+        let unfinished = begun.load(Ordering::Relaxed) - finished;
+        if stopped {
+            interrupted_iterations += unfinished;
+        } else if unfinished > 0 {
+            let stats = total.workflows.entry(w.id.clone()).or_default();
+            stats.iterations += unfinished;
+            stats.failed += unfinished;
+            let message = format!("{}: not finished {:?} after the end", w.id, opts.grace);
+            total.count_error(message, unfinished);
+        }
+    }
+    let due = match stopped {
+        true => opts.profile.planned_until(seconds),
+        false => opts.profile.planned(),
+    };
     let iterations = total.workflows.values().map(|w| w.iterations).sum();
+    let (mut passed, mut failed) = (histogram(), histogram());
+    for step in total.steps.values() {
+        passed += &step.passed;
+        failed += &step.failed;
+    }
+    let requests = passed.len() + failed.len();
+    let (all_latency, passed_latency) = latencies(&passed, &failed);
     let mut report = LoadReport {
         passed: false,
+        stopped,
         thresholds: Vec::new(),
         seconds,
         iterations,
         failed_iterations: total.workflows.values().map(|w| w.failed).sum(),
-        dropped_iterations: planned.saturating_sub(iterations),
-        requests: total.all.len(),
-        requests_per_second: total.all.len() as f64 / seconds,
-        latency: latency(&total.all),
+        dropped_iterations: due
+            .unwrap_or(0)
+            .saturating_sub(iterations + interrupted_iterations),
+        interrupted_iterations,
+        requests,
+        resent_requests: total.resent,
+        requests_per_second: requests as f64 / seconds,
+        latency: all_latency,
+        passed_latency,
         steps: total
             .steps
-            .iter()
-            .map(|(id, (h, failed))| {
+            .into_iter()
+            .map(|(id, times)| {
+                let (latency, passed_latency) = latencies(&times.passed, &times.failed);
                 let stats = StepStats {
-                    failed: *failed,
-                    latency: latency(h),
+                    failed: times.failed.len(),
+                    status_codes: times.status_codes,
+                    latency,
+                    passed_latency,
                 };
-                (id.clone(), stats)
+                (id, stats)
             })
             .collect(),
         errors: total.errors,
@@ -392,7 +511,8 @@ pub async fn run_load(
     };
     report.thresholds = thresholds.iter().map(|t| t.check(&report)).collect();
     let errors_allowed = thresholds.iter().any(Threshold::limits_errors);
-    report.passed = report.iterations > 0
+    report.passed = !stopped
+        && report.iterations > 0
         && (errors_allowed || report.failed_iterations == 0)
         && report.thresholds.iter().all(|t| t.passed);
     Ok(report)

@@ -84,7 +84,13 @@ impl Segment {
 
     /// Iterations a rate segment starts.
     fn iterations(&self) -> f64 {
-        (self.from + self.to) / 2.0 * self.seconds
+        self.iterations_until(self.end())
+    }
+
+    /// Iterations a rate segment starts before `t`.
+    fn iterations_until(&self, t: f64) -> f64 {
+        let t = t.clamp(self.start, self.end());
+        (self.from + self.at(t)) / 2.0 * (t - self.start)
     }
 }
 
@@ -138,7 +144,12 @@ impl Profile {
 
     /// Iterations a rate asks for; `None` for a number of VUs.
     pub(crate) fn planned(&self) -> Option<u64> {
-        let total: f64 = self.segments.iter().map(Segment::iterations).sum();
+        self.planned_until(f64::INFINITY)
+    }
+
+    /// Iterations a rate asks for before `t`.
+    pub(crate) fn planned_until(&self, t: f64) -> Option<u64> {
+        let total: f64 = self.segments.iter().map(|s| s.iterations_until(t)).sum();
         // Rounding errors must not add an iteration at the very end.
         self.by_rate.then(|| (total - 1e-6).ceil() as u64)
     }
@@ -242,6 +253,10 @@ mod tests {
         assert!((at(5) - 2f64.sqrt()).abs() < 1e-9, "{}", at(5));
         assert!((at(10) - 2.0).abs() < 1e-9 && (at(15) - 2.5).abs() < 1e-9);
         assert_eq!(p.start_of(20), None);
+        assert_eq!(
+            (p.planned_until(2.5), p.planned_until(0.0)),
+            (Some(15), Some(0))
+        );
         // Down to a pause and up again.
         let p = profile(&["0s:10/s", "1s:0/s", "5s:0/s", "1s:10/s"]).unwrap();
         assert_eq!(p.planned(), Some(10));

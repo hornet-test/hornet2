@@ -110,6 +110,7 @@ async fn run_case(file: &Path) -> Result<(), String> {
         base_url: Some(server.uri()),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         no_proxy: true,
+        timeout: None,
         schema_check: match case.no_additional_properties {
             true => SchemaCheck::Strict,
             false => SchemaCheck::On,

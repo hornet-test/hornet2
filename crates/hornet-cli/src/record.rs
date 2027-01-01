@@ -80,7 +80,7 @@ pub fn run(args: Args) -> ExitCode {
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         // Registered before the address is announced, so that a stop right
         // after it still writes the files.
-        let stop = stop_signal().map_err(|e| e.to_string())?;
+        let stop = crate::stop_signal().map_err(|e| e.to_string())?;
         let target = args.target.origin().ascii_serialization();
         eprintln!("recording {target} at http://{address}");
         eprintln!("Ctrl-C stops recording and writes the files");
@@ -132,24 +132,4 @@ pub fn run(args: Args) -> ExitCode {
         }
     }
     code
-}
-
-/// Completes on Ctrl-C, or on SIGTERM as CI jobs and `kill` send it.
-fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        let mut terminate = signal(SignalKind::terminate())?;
-        Ok(async move {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-        })
-    }
-    #[cfg(not(unix))]
-    Ok(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
 }

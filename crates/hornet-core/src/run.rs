@@ -38,6 +38,9 @@ pub struct RunOptions {
     pub client: reqwest::Client,
     /// Ignore proxy settings in the clients made for `x-cookie-jar` workflows.
     pub no_proxy: bool,
+    /// Like the timeout of `client`, for the clients made for `x-cookie-jar`
+    /// workflows. A step's own `timeout` wins over both.
+    pub timeout: Option<Duration>,
     /// Fails steps whose response does not match the OpenAPI description:
     /// its content type and, for JSON, its schema.
     pub schema_check: SchemaCheck,
@@ -120,6 +123,9 @@ impl Session {
         if opts.no_proxy {
             builder = builder.no_proxy();
         }
+        if let Some(timeout) = opts.timeout {
+            builder = builder.timeout(timeout);
+        }
         let client = builder.build().map_err(|e| e.to_string())?;
         Ok(Session { client, jar })
     }
@@ -150,6 +156,10 @@ pub struct StepReport {
     /// The same duration at full precision, for load statistics.
     #[serde(skip)]
     pub elapsed: Duration,
+    /// Whether the request went out a second time, because its connection
+    /// closed before a response came.
+    #[serde(skip)]
+    pub resent: bool,
     pub criteria: Vec<CriterionResult>,
     pub outputs: IndexMap<String, Value>,
     /// The run of the workflow a `workflowId` step calls.
@@ -371,6 +381,7 @@ impl<'a> Ctx<'a> {
             status_code: None,
             duration_ms: 0,
             elapsed: Duration::ZERO,
+            resent: false,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
             workflow: None,
@@ -726,7 +737,7 @@ async fn run_step(
     });
     let started = Instant::now();
     rt.request = Some(request);
-    let result = receive(req, exchange.as_mut()).await;
+    let result = receive(req, exchange.as_mut(), &mut sr.resent).await;
     if let (Some(all), Some(mut e)) = (&opts.exchanges, exchange) {
         e.elapsed = started.elapsed();
         if let (Err(why), Some(comment)) = (&result, &mut e.comment) {
@@ -753,15 +764,66 @@ async fn run_step(
     step_outputs(step, rt, sr)
 }
 
-/// Sends a request and reads its response, noting it in `exchange`.
+/// An error without its URL, which may hold secrets, and with the cause at the
+/// root of it, such as a refused connection.
+fn describe(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut root: &dyn std::error::Error = &e;
+    while let Some(source) = root.source() {
+        root = source;
+    }
+    let (text, cause) = (e.to_string(), root.to_string());
+    match text.contains(&cause) {
+        true => text,
+        false => format!("{text}: {cause}"),
+    }
+}
+
+/// Whether the connection closed or was reset before a response came, as
+/// happens when a server ends an idle connection just as it is used again.
+fn connection_lost(e: &reqwest::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    if e.is_connect() || e.is_timeout() {
+        return false;
+    }
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        let closed = s
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message);
+        let reset = s
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| matches!(e.kind(), BrokenPipe | ConnectionAborted | ConnectionReset));
+        if closed || reset {
+            return true;
+        }
+        source = s.source();
+    }
+    false
+}
+
+/// Sends a request and reads its response, noting it in `exchange`. Like
+/// browsers and Go's client (k6), it sends a request that changes nothing once
+/// more when the connection is lost.
 async fn receive(
     req: reqwest::RequestBuilder,
     exchange: Option<&mut Exchange>,
+    resent: &mut bool,
 ) -> Result<(u16, MessageData), String> {
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {}", e.without_url()))?;
+    let (client, req) = req.build_split();
+    let req = req.map_err(|e| format!("request failed: {}", describe(e)))?;
+    let again = match req.method().as_str() {
+        "GET" | "HEAD" | "OPTIONS" | "TRACE" => req.try_clone(),
+        _ => None,
+    };
+    let mut result = client.execute(req).await;
+    if let (Err(e), Some(again)) = (&result, again)
+        && connection_lost(e)
+    {
+        *resent = true;
+        result = client.execute(again).await;
+    }
+    let resp = result.map_err(|e| format!("request failed: {}", describe(e)))?;
     let status = resp.status().as_u16();
     let mut response = MessageData::default();
     let mut headers = Vec::new();
@@ -772,7 +834,7 @@ async fn receive(
         }
         response.headers.insert(k.to_string(), value.into());
     }
-    let failed = |e: reqwest::Error| format!("reading response: {}", e.without_url());
+    let failed = |e: reqwest::Error| format!("reading response: {}", describe(e));
     let http_version = format!("{:?}", resp.version());
     let final_url = resp.url().clone();
     let binary = response.header("content-type").is_some_and(har::is_binary);
@@ -1026,6 +1088,7 @@ mod tests {
             base_url,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             no_proxy: true,
+            timeout: None,
             schema_check: SchemaCheck::On,
             exchanges: None,
         };

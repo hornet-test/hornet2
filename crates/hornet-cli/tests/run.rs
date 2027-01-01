@@ -431,7 +431,17 @@ workflows:
     let uri = server.uri();
     let load = |extra: &[&str]| {
         let base = ["load", &file, "--base-url", &uri, "--duration", "1s"];
-        hornet_exit(&[&base[..], &["--rate", "40", "--format", "json"], extra].concat())
+        // A busy machine may drop some.
+        let any = ["--threshold", "dropped<=100%"];
+        hornet_exit(
+            &[
+                &base[..],
+                &["--rate", "40", "--format", "json"],
+                &any,
+                extra,
+            ]
+            .concat(),
+        )
     };
     for args in [&["--mix-from", &har][..], &["-w", "pet=3", "-w", "stock"]] {
         let (code, out, err) = load(args);
@@ -481,13 +491,14 @@ async fn load_reports_requests_and_failures() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("  get-pet/get: p50 "), "{out}");
     assert!(
-        out.contains("x get-pet/get: criterion failed: $statusCode == 200"),
+        out.contains("x get-pet/get: criterion failed: $statusCode == 200 (status 404)"),
         "{out}"
     );
 
     let stages = ["--stage", "500ms:40/s", "--stage", "500ms:0/s"];
+    let any = ["--threshold", "dropped<=100%"];
     let run = ["-w", "get-pet", "-i", "id=1", "--format", "json"];
-    let (code, out, err) = load(&[&run[..], &stages].concat());
+    let (code, out, err) = load(&[&run[..], &stages, &any].concat());
     assert_eq!(code, Some(0), "{out}{err}");
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     let count = |k: &str| json[k].as_u64().unwrap();
@@ -514,6 +525,59 @@ async fn load_reports_requests_and_failures() {
         let (code, _, err) = load(&args);
         assert_eq!(code, Some(2));
         assert!(err.contains(message), "{err}");
+    }
+}
+
+/// Ctrl-C reports what the run has so far. The server closes each connection
+/// on its second request and answers every other one with 503.
+#[cfg(unix)]
+#[test]
+fn load_reports_partial_results_when_interrupted() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    let (answered, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            let status = ["200 OK", "503 Busy"][n % 2];
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\r\n{{\"name\":\"Rex\"}}"
+            );
+            let _ = answered.send(());
+            let _ = stream.read(&mut buffer);
+        }
+    });
+    let file = arazzo_file("load-stop.yaml");
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_hornet"))
+        .args(["load", &file, "--base-url", &uri, "-w", "get-pet"])
+        .args(["-i", "id=1", "--vus", "1", "--duration", "10m"])
+        .env("NO_PROXY", "127.0.0.1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..20 {
+        let wait = std::time::Duration::from_secs(30);
+        answers.recv_timeout(wait).expect("a request");
+    }
+    let killed = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status();
+    assert!(killed.unwrap().success());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    let out = String::from_utf8(out.stdout).unwrap();
+    for text in [
+        "stopped before the end; ",
+        " requests sent again after their connection closed",
+        "    passed only: p50 ",
+        " x 200, ",
+        " x 503\n",
+    ] {
+        assert!(out.contains(text), "no `{text}` in {out}");
     }
 }
 

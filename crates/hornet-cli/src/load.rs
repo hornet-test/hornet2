@@ -61,6 +61,13 @@ pub struct LoadArgs {
     /// max, errors, dropped, rps.
     #[arg(long = "threshold", value_name = "LIMIT")]
     thresholds: Vec<Threshold>,
+    /// Longest time to wait for a response, unless the step sets a `timeout`.
+    #[arg(long, value_parser = parse_duration, default_value = "60s")]
+    timeout: Duration,
+    /// How long iterations may go on after the end; those still running then
+    /// are ended and count as failed.
+    #[arg(long, value_parser = parse_duration, default_value = "30s")]
+    grace: Duration,
     /// Output format.
     #[arg(long, value_enum, default_value_t = LoadFormat::Text)]
     format: LoadFormat,
@@ -91,7 +98,16 @@ pub fn run(args: LoadArgs) -> ExitCode {
             Err(e) => eprintln!("failed to encode report: {e}"),
         },
     }
-    if report.passed {
+    if report.dropped_iterations > 0 {
+        eprintln!(
+            "warning: {} iterations did not start in time because no VU was free; \
+             raise --vus or lower the rate",
+            report.dropped_iterations
+        );
+    }
+    if report.stopped {
+        ExitCode::from(130)
+    } else if report.passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -121,12 +137,15 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
     let opts = LoadOptions {
         vus: profile.max_vus().unwrap_or(args.vus),
         profile,
+        timeout: args.timeout,
+        grace: args.grace,
         thresholds: args.thresholds,
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
     };
-    run_load(doc, sources, workflows, &opts).await
+    let stop = crate::stop_signal().map_err(|e| e.to_string())?;
+    run_load(doc, sources, workflows, &opts, stop).await
 }
 
 /// Reads `id` and `id=weight` arguments.
@@ -202,6 +221,12 @@ fn weights_from(
 }
 
 fn print_report(r: &LoadReport) {
+    if r.stopped {
+        println!(
+            "stopped before the end; {} iterations under way are not counted",
+            r.interrupted_iterations
+        );
+    }
     println!(
         "{} iterations in {:.1} s, {} failed, {} dropped",
         r.iterations, r.seconds, r.failed_iterations, r.dropped_iterations
@@ -219,9 +244,28 @@ fn print_report(r: &LoadReport) {
             l.p50, l.p95, l.p99, l.max
         )
     };
+    if r.resent_requests > 0 {
+        println!(
+            "  {} requests sent again after their connection closed",
+            r.resent_requests
+        );
+    }
     println!("  all steps: {}", times(&r.latency));
+    if let Some(l) = r.passed_latency.as_ref().filter(|l| l.count < r.requests) {
+        println!("    passed only: {}", times(l));
+    }
     for (id, s) in &r.steps {
         println!("  {id}: {}, {} failed", times(&s.latency), s.failed);
+        if s.failed > 0 {
+            if let Some(l) = &s.passed_latency {
+                println!("    passed only: {}", times(l));
+            }
+            let codes = s.status_codes.iter();
+            let codes: Vec<String> = codes.map(|(code, n)| format!("{n} x {code}")).collect();
+            if !codes.is_empty() {
+                println!("    status codes: {}", codes.join(", "));
+            }
+        }
     }
     for t in &r.thresholds {
         let mark = if t.passed { "✓" } else { "✗" };

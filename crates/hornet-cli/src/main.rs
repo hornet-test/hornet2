@@ -121,6 +121,26 @@ fn parse_input(s: &str) -> Result<(String, String), String> {
     Ok((k.to_string(), v.to_string()))
 }
 
+/// Completes on Ctrl-C, or on SIGTERM as CI jobs and `kill` send it.
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        Ok(async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Format {
     Text,
@@ -187,6 +207,7 @@ fn main() -> ExitCode {
                 base_url,
                 client: reqwest::Client::new(),
                 no_proxy: false,
+                timeout: None,
                 schema_check: schema_check(!no_schema_check, no_additional_properties),
                 exchanges: har.is_some().then(Default::default),
             };
