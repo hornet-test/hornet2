@@ -73,10 +73,11 @@ svg line { stroke: var(--line); }
 svg line.axis { stroke: var(--axis); }
 svg path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 svg path.s1 { stroke: var(--s1); } svg path.s2 { stroke: var(--s2); } svg path.s3 { stroke: var(--s3); }
+svg rect.s1 { fill: var(--s1); } svg rect.s2 { fill: var(--s2); } svg rect.s3 { fill: var(--s3); }
+svg rect.s4 { fill: var(--s4); } svg rect.s5 { fill: var(--s5); }
 svg circle.s1, i.s1 { fill: var(--s1); background: var(--s1); }
 svg circle.s2, i.s2 { fill: var(--s2); background: var(--s2); }
 svg circle.s3, i.s3 { fill: var(--s3); background: var(--s3); }
-
 i.s4 { background: var(--s4); }
 i.s5 { background: var(--s5); }
 .key { margin-left: 12px; white-space: nowrap; }

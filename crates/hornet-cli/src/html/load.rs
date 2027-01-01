@@ -5,9 +5,10 @@ use std::time::{Duration, SystemTime};
 
 use hornet_core::har::timestamp;
 use hornet_core::load::Latency;
+use hornet_core::timing::{Phases, Timings};
 use hornet_core::{Interval, LoadReport, SpanContext};
 
-use super::chart::{Series, lines, number};
+use super::chart::{Series, columns, lines, number};
 use super::{mark, page, tile, trace_link};
 use crate::TraceUrl;
 use crate::junit::escape;
@@ -91,6 +92,7 @@ pub fn render(title: &str, r: &LoadReport, trace_url: Option<&TraceUrl>) -> Stri
         "Slowest traced",
     ];
     table(&mut out, "Steps", &head[..8 + usize::from(traced)], rows);
+    phases(&mut out, r);
     if r.workflows.len() > 1 {
         let rows = r.workflows.iter().map(|(id, w)| {
             vec![
@@ -171,6 +173,42 @@ fn notes(r: &LoadReport) -> Vec<String> {
     out
 }
 
+/// Where the time went, for all steps in full and for each at a glance.
+fn phases(out: &mut String, r: &LoadReport) {
+    let all = Timings::NAMES.into_iter().zip(r.phases.all());
+    let rows = all.filter_map(|(name, l)| {
+        let l = l?;
+        let mut row = vec![name.to_string(), number(l.count as f64), number(l.mean)];
+        row.extend(times(Some(l)));
+        row.push(number(l.max));
+        Some(row)
+    });
+    let head = [
+        "Phase", "Requests", "Mean ms", "p50 ms", "p95 ms", "p99 ms", "Max ms",
+    ];
+    table(out, "Phases of all requests", &head, rows);
+    if r.steps.len() < 2 {
+        return;
+    }
+    // Only those that a step had.
+    let there = r.phases.all().map(|l| l.is_some());
+    let cells = |p: &Phases| {
+        let p95 = p.all().into_iter().zip(there).filter(|(_, there)| *there);
+        let p95 = p95.map(|(l, _)| l.map_or("–".into(), |l| number(l.p95)));
+        p95.collect::<Vec<String>>()
+    };
+    let rows = r.steps.iter().map(|(id, s)| {
+        let opened = s.phases.tcp.as_ref().map_or(0, |l| l.count);
+        let mut row = vec![code(id), number(opened as f64)];
+        row.extend(cells(&s.phases));
+        row
+    });
+    let names = Timings::NAMES.into_iter().zip(there).filter(|(_, t)| *t);
+    let mut head = vec!["Step", "New connections"];
+    head.extend(names.map(|(name, _)| name));
+    table(out, "Phases by step, p95 in ms", &head, rows);
+}
+
 fn charts(out: &mut String, timeline: &[Interval]) {
     let times: Vec<(f64, f64)> = timeline.iter().map(|i| (i.from, i.to)).collect();
     let series = |name, value: &dyn Fn(&Interval) -> Option<f64>| Series {
@@ -195,11 +233,22 @@ fn charts(out: &mut String, timeline: &[Interval]) {
     };
     out.push_str("<div class=\"charts\">\n");
     out.push_str(&lines("Response time", "ms", &times, &response));
+    let names = Timings::NAMES.into_iter().enumerate();
+    let phases: Vec<Series> = names
+        .map(|(n, name)| {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            series(name, &|i| i.mean_phases?.phases()[n].map(ms))
+        })
+        .collect();
+    let title = "Mean response time by phase";
+    out.push_str(&columns(title, "ms", &times, &phases));
     out.push_str(&load);
     let requests = [series("requests", &|i| Some(i.requests_per_second))];
     out.push_str(&lines("Requests", "per second", &times, &requests));
-    let failed = [series("failed", &|i| per_second(i.failed, i))];
-    out.push_str(&lines("Failed steps", "per second", &times, &failed));
+    if timeline.iter().any(|i| i.failed > 0) {
+        let failed = [series("failed", &|i| per_second(i.failed, i))];
+        out.push_str(&lines("Failed steps", "per second", &times, &failed));
+    }
     out.push_str("</div>\n");
 }
 

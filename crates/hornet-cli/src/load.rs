@@ -9,6 +9,7 @@ use hornet_core::import::parse_har;
 use hornet_core::load::Latency;
 use hornet_core::mix::captured_mix;
 use hornet_core::profile::parse_duration;
+use hornet_core::timing::Timings;
 use hornet_core::{
     ArazzoDocument, Assign, Interval, LoadOptions, LoadReport, LoadTracing, LoadWorkflow, Profile,
     Sources, Stage, Target, Think, Threshold, run_load,
@@ -458,6 +459,16 @@ fn print_report(r: &LoadReport, trace_url: Option<&TraceUrl>) {
     println!("  all steps: {}", times(&r.latency));
     if let Some(l) = r.passed_latency.as_ref().filter(|l| l.count < r.requests) {
         println!("    passed only: {}", times(l));
+    }
+    let phases = Timings::NAMES.into_iter().zip(r.phases.all());
+    let phases: Vec<String> = phases
+        .filter_map(|(name, l)| Some(format!("{name} {:.2} ms", l?.p95)))
+        .collect();
+    if !phases.is_empty() {
+        println!("    p95 by phase: {}", phases.join(", "));
+    }
+    if let Some(l) = &r.phases.tcp {
+        println!("    {} requests opened a connection", l.count);
     }
     for (id, s) in &r.steps {
         println!("  {id}: {}, {} failed", times(&s.latency), s.failed);

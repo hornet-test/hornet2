@@ -1250,6 +1250,8 @@ async fn load_writes_an_html_report() {
     let (code, out, _) = run("id=2", &[&limits[..], &["--html", html]].concat());
     assert_eq!(code, Some(1));
     assert!(out.contains("20 failed"), "{out}");
+    assert!(out.contains("    p95 by phase: "), "{out}");
+    assert!(out.contains(" requests opened a connection\n"), "{out}");
     let page = std::fs::read_to_string(html).unwrap();
     for part in [
         "<title>t</title>",
@@ -1258,6 +1260,8 @@ async fn load_writes_an_html_report() {
         "404: 20",
         "aria-label=\"Response time\"",
         "aria-label=\"Iterations\"",
+        "aria-label=\"Mean response time by phase\"",
+        "<td>Waiting</td><td>20</td>",
     ] {
         assert!(page.contains(part), "{part} not in {page}");
     }

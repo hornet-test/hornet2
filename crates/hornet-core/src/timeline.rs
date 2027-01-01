@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::load::{Latency, latency};
 use crate::profile::Profile;
 use crate::run::StepReport;
+use crate::timing::{Timings, small_histogram};
 
 /// What happened in one stretch of a run. Requests count where they ended,
 /// including those of iterations that the end of the run cut short.
@@ -39,6 +40,10 @@ pub struct Interval {
     /// Absent when no request ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<Latency>,
+    /// What each phase adds to the mean latency: its time over all requests,
+    /// also those without it. Absent when no request ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean_phases: Option<Timings>,
     /// By `workflowId/stepId`, without steps that had no request.
     pub steps: IndexMap<String, IntervalStep>,
 }
@@ -69,14 +74,17 @@ pub(crate) fn default_interval(run: Duration) -> Duration {
 struct Counts {
     times: Histogram<u64>,
     failed: u64,
+    /// The sum over all requests.
+    phases: Timings,
 }
 
 impl Counts {
-    /// Microseconds with 2 significant digits, which keeps it small.
     fn new() -> Self {
-        let mut times = Histogram::new_with_bounds(1, 1_000_000, 2).expect("valid bounds");
-        times.auto(true);
-        Counts { times, failed: 0 }
+        Counts {
+            times: small_histogram(),
+            failed: 0,
+            phases: Timings::default(),
+        }
     }
 }
 
@@ -110,6 +118,9 @@ impl Timeline {
         let us = (s.elapsed.as_micros() as u64).max(1);
         counts.times.record(us).expect("a histogram that grows");
         counts.failed += u64::from(!s.passed);
+        if let Some(t) = &s.timings {
+            counts.phases.add(t);
+        }
     }
 
     /// Ends the current interval and begins the next one.
@@ -121,6 +132,7 @@ impl Timeline {
                 let sum = steps.entry(id.clone()).or_insert_with(Counts::new);
                 sum.times += &counts.times;
                 sum.failed += std::mem::take(&mut counts.failed);
+                sum.phases.add(&std::mem::take(&mut counts.phases));
                 counts.times.reset();
             }
         }
@@ -128,6 +140,7 @@ impl Timeline {
         for step in steps.values() {
             all.times += &step.times;
             all.failed += step.failed;
+            all.phases.add(&step.phases);
         }
         let load = profile.mean(from, to);
         let by_rate = profile.max_vus().is_none();
@@ -145,6 +158,8 @@ impl Timeline {
             requests_per_second: all.times.len() as f64 / (to - from).max(1e-6),
             failed: all.failed,
             latency: (!all.times.is_empty()).then(|| latency(&all.times)),
+            mean_phases: (!all.times.is_empty())
+                .then(|| all.phases.map(|sum| sum.div_f64(all.times.len() as f64))),
             steps: steps
                 .into_iter()
                 .map(|(id, c)| {

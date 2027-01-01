@@ -1,4 +1,4 @@
-//! Line charts over time, as SVG. Without scripts, the values of an interval
+//! Line and column charts over time, as SVG. Without scripts, the values of an interval
 //! show as the tooltip that browsers make of `<title>`.
 
 use std::fmt::Write;
@@ -21,10 +21,33 @@ pub struct Series {
 /// A chart of up to three series on one scale. `times` are the intervals in
 /// seconds, `unit` is for the heading and the tooltips.
 pub fn lines(title: &str, unit: &str, times: &[(f64, f64)], series: &[Series]) -> String {
+    chart(title, unit, times, series, false)
+}
+
+/// Like [`lines`], for up to five series that add up: a column of parts for
+/// each interval.
+pub fn columns(title: &str, unit: &str, times: &[(f64, f64)], series: &[Series]) -> String {
+    chart(title, unit, times, series, true)
+}
+
+fn chart(
+    title: &str,
+    unit: &str,
+    times: &[(f64, f64)],
+    series: &[Series],
+    stacked: bool,
+) -> String {
     let end = times.last().map_or(1.0, |(_, to)| *to).max(1e-9);
-    let values = series.iter().flat_map(|s| s.values.iter().flatten());
-    let step = tick(values.copied().fold(0.0, f64::max), 4.0);
-    let highest = values_top(series, step);
+    let max = if stacked {
+        let sum = |j| series.iter().filter_map(|s: &Series| s.values[j]).sum();
+        (0..times.len()).map(sum).fold(0.0, f64::max)
+    } else {
+        let values = series.iter().flat_map(|s| s.values.iter().flatten());
+        values.copied().fold(0.0, f64::max)
+    };
+    let step = tick(max, 4.0);
+    // The first tick at or above every value.
+    let highest = (max / step - 1e-9).ceil().max(1.0) * step;
     let x = |t: f64| LEFT + t / end * (WIDTH - LEFT - RIGHT);
     let y = |v: f64| HEIGHT - BOTTOM - v / highest * (HEIGHT - TOP - BOTTOM);
 
@@ -76,7 +99,30 @@ pub fn lines(title: &str, unit: &str, times: &[(f64, f64)], series: &[Series]) -
         );
         t += step;
     }
-    for (i, s) in series.iter().enumerate() {
+    let mut tops = vec![0.0; times.len()];
+    for (i, s) in series.iter().enumerate().filter(|_| stacked) {
+        for (j, (from, to)) in times.iter().enumerate() {
+            let value = s.values[j].unwrap_or_default();
+            let (bottom, top) = (y(tops[j]), y(tops[j] + value));
+            tops[j] += value;
+            // A gap tells parts and columns apart, unless they are too thin.
+            let tall = bottom - top;
+            let gap = if tall > 3.0 && i > 0 { 1.0 } else { 0.0 };
+            let wide = x(*to) - x(*from);
+            let side = (wide * 0.15).min(3.0);
+            if tall > 0.05 {
+                let _ = writeln!(
+                    out,
+                    "<rect class=\"s{}\" x=\"{:.1}\" y=\"{top:.1}\" width=\"{:.1}\" height=\"{:.1}\"/>",
+                    i + 1,
+                    x(*from) + side,
+                    wide - 2.0 * side,
+                    tall - gap,
+                );
+            }
+        }
+    }
+    for (i, s) in series.iter().enumerate().filter(|_| !stacked) {
         let at = |j: usize| x((times[j].0 + times[j].1) / 2.0);
         let (mut path, mut alone) = (String::new(), String::new());
         for (j, v) in s.values.iter().enumerate() {
@@ -103,6 +149,9 @@ pub fn lines(title: &str, unit: &str, times: &[(f64, f64)], series: &[Series]) -
             let value = s.values[j].map_or("–".into(), number);
             let _ = write!(tip, "\n{}: {value} {unit}", s.name);
         }
+        if stacked {
+            let _ = write!(tip, "\nSum: {} {unit}", number(tops[j]));
+        }
         let _ = writeln!(
             out,
             "<rect class=\"hit\" x=\"{:.1}\" y=\"{TOP}\" width=\"{:.1}\" height=\"{}\"><title>{}</title></rect>",
@@ -114,13 +163,6 @@ pub fn lines(title: &str, unit: &str, times: &[(f64, f64)], series: &[Series]) -
     }
     out.push_str("</svg></div></figure>\n");
     out
-}
-
-/// The top of the scale: the first tick at or above every value.
-fn values_top(series: &[Series], step: f64) -> f64 {
-    let values = series.iter().flat_map(|s| s.values.iter().flatten());
-    let max = values.copied().fold(0.0, f64::max);
-    (max / step - 1e-9).ceil().max(1.0) * step
 }
 
 /// A round distance that divides `max` into about `parts` parts.
@@ -182,6 +224,27 @@ mod tests {
     fn writes_short_numbers() {
         let all = [0.0, 0.1234, 3.5, 12.34, 1234.5, 1_234_567.0].map(number);
         assert_eq!(all, ["0", "0.123", "3.5", "12.3", "1,234", "1,234,567"]);
+    }
+
+    #[test]
+    fn stacks_parts_on_each_other() {
+        let part = |name, v| Series {
+            name,
+            values: vec![Some(v), None],
+        };
+        let parts = [part("a", 3.0), part("b", 1.0)];
+        let svg = columns("t", "ms", &[(0.0, 1.0), (1.0, 2.0)], &parts);
+        // From the top of the chart to its axis, one quarter for `b`.
+        assert!(
+            svg.contains("y=\"49.0\"") && svg.contains("height=\"117.0\""),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("y=\"10.0\"") && svg.contains("height=\"38.0\""),
+            "{svg}"
+        );
+        assert_eq!(svg.matches("<rect class=\"s").count(), 2, "{svg}");
+        assert!(svg.contains("b: 1 ms\nSum: 4 ms"), "{svg}");
     }
 
     #[test]
