@@ -1168,3 +1168,91 @@ async fn sends_spans_over_otlp() {
     assert_eq!(code, Some(0));
     assert!(err.contains("warning: no spans are sent"), "{err}");
 }
+
+#[tokio::test]
+async fn the_load_report_explains_its_numbers() {
+    let server = server().await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load-html-notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("api.yaml"),
+        "openapi: 3.1.0\ninfo: {title: t, version: '1'}\npaths: {}\n",
+    )
+    .unwrap();
+    let workflow = |id: &str| {
+        format!(
+            "  - workflowId: {id}
+    inputs: {{ type: object, properties: {{ id: {{ type: integer }} }} }}
+    steps:
+      - stepId: get
+        x-operation: {{ url: '{}/pets/{{$inputs.id}}', method: get }}
+        successCriteria: [{{ condition: $statusCode == 200 }}]
+      - stepId: again
+        x-operation: {{ url: '{}/pets/1', method: get }}
+",
+            server.uri(),
+            server.uri()
+        )
+    };
+    let src = format!(
+        "arazzo: 1.1.0\ninfo: {{ title: t, version: 1.0.0 }}\nsourceDescriptions: [{{ name: api, url: api.yaml }}]\nworkflows:\n{}{}",
+        workflow("one"),
+        workflow("two")
+    );
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (file, data, html) = (path("w.arazzo.yaml"), path("ids.csv"), path("r.html"));
+    std::fs::write(&file, src).unwrap();
+    std::fs::write(&data, "id\n1\n1\n2\n1\n").unwrap();
+    let run = |args: &[&str]| {
+        let base = ["load", &file, "-w", "one=1", "-w", "two=1", "--vus", "1"];
+        let more = ["--duration", "1s", "--data", &data, "--html", &html];
+        let (_, out, err) = hornet_exit(&[&base[..], &more, args].concat());
+        std::fs::read_to_string(&html).unwrap_or_else(|e| panic!("{e}: {out}{err}"))
+    };
+    let page = run(&["--data-per", "once"]);
+    for part in [
+        "every row of the data was used",
+        "Times of passed steps only: p50 ",
+        "<h2>Workflows</h2>",
+        "<td><code>two</code></td><td>2</td>",
+    ] {
+        assert!(page.contains(part), "{part} not in {page}");
+    }
+    let page = run(&["--think-time", "30s"]);
+    assert!(page.contains("1 iterations were under way"), "{page}");
+}
+
+#[tokio::test]
+async fn load_writes_an_html_report() {
+    let server = server().await;
+    let file = arazzo_file("load-html.yaml");
+    let html = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load.html");
+    let (html, uri) = (html.to_str().unwrap(), server.uri());
+    let run = |id: &str, args: &[&str]| {
+        let base = ["load", &file, "--base-url", &uri, "--duration", "1s", "-i"];
+        hornet_exit(&[&base[..], &[id], args].concat())
+    };
+    let limits = ["--rate", "20", "--threshold", "errors<5%"];
+    let (code, out, _) = run("id=2", &[&limits[..], &["--html", html]].concat());
+    assert_eq!(code, Some(1));
+    assert!(out.contains("20 failed"), "{out}");
+    let page = std::fs::read_to_string(html).unwrap();
+    for part in [
+        "<title>t</title>",
+        "✗ failed</span></td><td><code>errors&lt;5%</code></td><td>100%",
+        "criterion failed: $statusCode == 200 (status 404)",
+        "404: 20",
+        "aria-label=\"Response time\"",
+        "aria-label=\"Iterations\"",
+    ] {
+        assert!(page.contains(part), "{part} not in {page}");
+    }
+    run("id=1", &["--vus", "2", "--html", html]);
+    let page = std::fs::read_to_string(html).unwrap();
+    assert!(page.contains("aria-label=\"Virtual users\""), "{page}");
+
+    // Said before the run, not after it.
+    let before = server.received_requests().await.unwrap().len();
+    assert_eq!(run("id=1", &["--html", "/no/dir/x"]).0, Some(2));
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+}

@@ -101,6 +101,7 @@ hornet load my-workflows.arazzo.yaml -w browse=9 -w checkout=1 --rate 100
 hornet load my-workflows.arazzo.yaml -w checkout --stage 5m:200 --interval 10s
 hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
 hornet load my-workflows.arazzo.yaml -w checkout --data users.csv --data-per vu --vus 50 --once login --think-time 1s-3s
+hornet load my-workflows.arazzo.yaml -w checkout --stage 5m:200 --html load.html
 hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.com'
 ```
 
@@ -129,6 +130,7 @@ hornet load my-workflows.arazzo.yaml -w sign-up --unique 'email=user-{}@example.
   - 1 行には、その間に終わったリクエストを数えます。負荷（`VUs` か `target/s`）は指定した値の平均です。`started/s` が `target/s` を下回れば、VU が足りていません。応答時間の誤差は 1% ほどです
   - 最後の行には、終了時刻のあとに終わった分も入ります。打ち切った反復のリクエストも数えるので、合計が全体の件数より多くなることがあります
   - `--format json` では表を stderr に出し、結果の `timeline` にステップごとの値も入れます
+- `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。応答時間・負荷・リクエスト数・失敗の推移のグラフと、条件の合否、失敗の原因、ステップごとの表が入ります。標準出力の形式は変わりません
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です。130 = 途中で止めた
 

@@ -1,10 +1,13 @@
 //! HTML reports: one file without scripts or links to other files, so that it
 //! can be kept as a CI artifact, sent to someone and opened anywhere.
 
+mod chart;
+mod load;
 mod run;
 
 use std::fmt::Display;
 
+pub use load::render as render_load;
 pub use run::render as render_run;
 
 use crate::junit::escape;
