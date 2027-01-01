@@ -36,6 +36,10 @@ pub struct LoadArgs {
     /// as `hornet run` does. Slower, because every JSON body is read whole.
     #[arg(long)]
     schema_check: bool,
+    /// Also fail responses with properties their schema does not declare.
+    /// Schemas that declare none or set additionalProperties stay as they are.
+    #[arg(long, requires = "schema_check")]
+    no_additional_properties: bool,
     /// Virtual users running the workflow at the same time; with a rate, the
     /// most that may run at once.
     #[arg(long, default_value_t = 10)]
@@ -120,7 +124,7 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         thresholds: args.thresholds,
         base_url: args.base_url,
         no_proxy: false,
-        check_schema: args.schema_check,
+        schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
     };
     run_load(doc, sources, workflows, &opts).await
 }

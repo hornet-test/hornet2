@@ -10,8 +10,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
 use hornet_core::{
-    ArazzoDocument, Diagnostic, RunOptions, Sources, WorkflowReport, has_errors, load_file,
-    run_workflow, validate,
+    ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, WorkflowReport, has_errors,
+    load_file, run_workflow, validate,
 };
 use serde::Serialize;
 
@@ -65,6 +65,10 @@ enum Command {
         /// OpenAPI description.
         #[arg(long)]
         no_schema_check: bool,
+        /// Also fail responses with properties their schema does not declare.
+        /// Schemas that declare none or set additionalProperties stay as they are.
+        #[arg(long, conflicts_with = "no_schema_check")]
+        no_additional_properties: bool,
         /// Output format.
         #[arg(long, value_enum, default_value_t = RunFormat::Text)]
         format: RunFormat,
@@ -102,6 +106,14 @@ enum ImportCommand {
         #[arg(long)]
         force: bool,
     },
+}
+
+fn schema_check(on: bool, strict: bool) -> SchemaCheck {
+    match (on, strict) {
+        (false, _) => SchemaCheck::Off,
+        (true, false) => SchemaCheck::On,
+        (true, true) => SchemaCheck::Strict,
+    }
 }
 
 fn parse_input(s: &str) -> Result<(String, String), String> {
@@ -166,6 +178,7 @@ fn main() -> ExitCode {
             inputs,
             base_url,
             no_schema_check,
+            no_additional_properties,
             format,
             junit,
             har,
@@ -174,7 +187,7 @@ fn main() -> ExitCode {
                 base_url,
                 client: reqwest::Client::new(),
                 no_proxy: false,
-                check_schema: !no_schema_check,
+                schema_check: schema_check(!no_schema_check, no_additional_properties),
                 exchanges: har.is_some().then(Default::default),
             };
             let runtime = match tokio::runtime::Runtime::new() {

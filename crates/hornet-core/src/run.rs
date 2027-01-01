@@ -28,6 +28,7 @@ use crate::model::{
 };
 use crate::openapi::Sources;
 use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
+use crate::schema::SchemaCheck;
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -39,7 +40,7 @@ pub struct RunOptions {
     pub no_proxy: bool,
     /// Fails steps whose response does not match the OpenAPI description:
     /// its content type and, for JSON, its schema.
-    pub check_schema: bool,
+    pub schema_check: SchemaCheck,
     /// Collects every request sent, in order, for a HAR file.
     pub exchanges: Option<Arc<Mutex<Vec<Exchange>>>>,
 }
@@ -739,8 +740,7 @@ async fn run_step(
     // Before the criteria, which then read the body this had to parse.
     let schema_check = op
         .as_ref()
-        .filter(|_| opts.check_schema)
-        .and_then(|op| crate::schema::check(sources, op, status, &response));
+        .and_then(|op| crate::schema::check(sources, op, status, &response, opts.schema_check));
     rt.response = Some(response);
     rt.outputs.clear();
 
@@ -1026,7 +1026,7 @@ mod tests {
             base_url,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             no_proxy: true,
-            check_schema: true,
+            schema_check: SchemaCheck::On,
             exchanges: None,
         };
         run_workflow(&doc, &sources, "w", json!({}), &opts).await

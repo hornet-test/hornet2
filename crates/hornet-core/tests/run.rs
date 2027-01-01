@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use hornet_core::{ArazzoDocument, RunOptions, Sources, run_workflow};
+use hornet_core::{ArazzoDocument, RunOptions, SchemaCheck, Sources, run_workflow};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,6 +17,9 @@ struct Case {
     workflow_id: String,
     #[serde(default)]
     inputs: Option<Value>,
+    /// Run with `--no-additional-properties`.
+    #[serde(default)]
+    no_additional_properties: bool,
     exchanges: Vec<Exchange>,
     expect: Expect,
 }
@@ -107,7 +110,10 @@ async fn run_case(file: &Path) -> Result<(), String> {
         base_url: Some(server.uri()),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         no_proxy: true,
-        check_schema: true,
+        schema_check: match case.no_additional_properties {
+            true => SchemaCheck::Strict,
+            false => SchemaCheck::On,
+        },
         exchanges: None,
     };
     let mut inputs = case.inputs.unwrap_or(Value::Object(Default::default()));

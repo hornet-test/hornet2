@@ -20,6 +20,19 @@ paths:
           content:
             application/*:
               schema: { $ref: "shared/schemas.yaml#/Folder" }
+  /dog:
+    get:
+      operationId: getDog
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                allOf: [{ $ref: "#/components/schemas/Pet" }]
+                properties:
+                  barks: { type: boolean }
+                  tags: { type: object }
   /owners:
     $ref: shared/schemas.yaml#/owners
 components:

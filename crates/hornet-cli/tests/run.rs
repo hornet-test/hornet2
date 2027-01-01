@@ -655,4 +655,9 @@ workflows:
     }
     let (ok, out, err) = hornet(&[&args[..], &["--no-schema-check"]].concat());
     assert!(ok, "{out}{err}");
+    let both = ["--no-schema-check", "--no-additional-properties"];
+    let (code, _, err) = hornet_exit(&[&args[..], &both].concat());
+    assert_eq!(code, Some(2), "{err}");
+    let (_, out, _) = hornet(&[&args[..], &both[1..]].concat());
+    assert!(out.contains("/name: value is not of type"), "{out}");
 }

@@ -1,6 +1,6 @@
 //! Checks responses against the OpenAPI description, as the content-type and
 //! schema checks of Redocly Respect do. Properties a schema does not mention
-//! are accepted, as JSON Schema defines (Respect: `--allow-additional-properties`).
+//! are accepted, as JSON Schema defines, unless [`SchemaCheck::Strict`] is chosen.
 //!
 //! The Schema Object of a response is turned into a self-contained JSON Schema
 //! 2020-12 document once and kept with the [`Sources`].
@@ -16,16 +16,30 @@ use crate::openapi::{Operation, Sources};
 use crate::refs::{Holder, Refs};
 use crate::runtime::MessageData;
 
+/// Whether responses are checked against the OpenAPI description.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SchemaCheck {
+    #[default]
+    Off,
+    /// Content types and schemas are checked; undeclared properties may appear.
+    On,
+    /// Also, objects may only have the properties their schema declares. A
+    /// schema that declares none, or sets `additionalProperties`, is taken as
+    /// it is.
+    Strict,
+}
+
 /// Differences to list for one response.
 const MAX_LISTED: usize = 5;
 /// Checks to keep. Only content types with changing parameters get this far.
 const MAX_KEPT: usize = 10_000;
 
-/// Prepared checks by source, method, path, status code and content type.
+/// Prepared checks by source, method, path, status code, content type and
+/// strictness.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Checks(Arc<RwLock<HashMap<Key, Arc<Check>>>>);
 
-type Key = (String, String, String, u16, String);
+type Key = (String, String, String, u16, String, SchemaCheck);
 
 #[derive(Debug)]
 enum Check {
@@ -45,14 +59,15 @@ pub(crate) fn check(
     op: &Operation,
     status: u16,
     response: &MessageData,
+    mode: SchemaCheck,
 ) -> Option<CriterionResult> {
-    if op.method == "HEAD" || matches!(status, 204 | 304) {
+    if mode == SchemaCheck::Off || op.method == "HEAD" || matches!(status, 204 | 304) {
         return None;
     }
     let header = response.header("content-type");
     // Without a content type, a body that is JSON is checked as JSON.
     let content_type = header.unwrap_or("application/json");
-    let check = prepared(sources, op, status, content_type);
+    let check = prepared(sources, op, status, content_type, mode);
     let result = |condition: String, error: Option<String>| CriterionResult {
         condition,
         passed: error.is_none(),
@@ -82,28 +97,48 @@ pub(crate) fn check(
 /// Lists how `body` differs from the schema, without the values themselves,
 /// which may be secret.
 fn differences(validator: &Validator, body: &Value) -> String {
-    let mut errors = validator.iter_errors(body);
+    let mut errors: Vec<_> = validator.iter_errors(body).collect();
+    // A part of a composition that fails declares nothing, so its properties
+    // would be listed as undeclared next to what is really wrong.
+    let undeclared =
+        |e: &jsonschema::ValidationError| e.kind().keyword() == "unevaluatedProperties";
+    let wrong: Vec<String> = errors
+        .iter()
+        .filter(|e| !undeclared(e))
+        .map(|e| format!("{}/", e.instance_path()))
+        .collect();
+    errors.retain(|e| {
+        let at = format!("{}/", e.instance_path());
+        !(undeclared(e) && wrong.iter().any(|w| w.starts_with(&at)))
+    });
     let listed: Vec<String> = errors
-        .by_ref()
+        .iter()
         .take(MAX_LISTED)
         .map(|e| match e.instance_path().as_str() {
             "" => e.masked_with("the body").to_string(),
             path => format!("{path}: {}", e.masked()),
         })
         .collect();
-    match errors.count() {
+    match errors.len() - listed.len() {
         0 => listed.join("; "),
         n => format!("{}; and {n} more", listed.join("; ")),
     }
 }
 
-fn prepared(sources: &Sources, op: &Operation, status: u16, content_type: &str) -> Arc<Check> {
+fn prepared(
+    sources: &Sources,
+    op: &Operation,
+    status: u16,
+    content_type: &str,
+    mode: SchemaCheck,
+) -> Arc<Check> {
     let key = (
         op.source.clone(),
         op.method.clone(),
         op.path.clone(),
         status,
         content_type.to_string(),
+        mode,
     );
     let kept = &sources.checks.0;
     let known = kept.read().unwrap_or_else(PoisonError::into_inner);
@@ -111,7 +146,7 @@ fn prepared(sources: &Sources, op: &Operation, status: u16, content_type: &str) 
         return check.clone();
     }
     drop(known);
-    let check = prepare(sources, op, status, content_type);
+    let check = prepare(sources, op, status, content_type, mode);
     let check = Arc::new(check.unwrap_or_else(Check::Broken));
     let mut kept = kept.write().unwrap_or_else(PoisonError::into_inner);
     if kept.len() < MAX_KEPT {
@@ -125,6 +160,7 @@ fn prepare(
     op: &Operation,
     status: u16,
     content_type: &str,
+    mode: SchemaCheck,
 ) -> Result<Check, String> {
     let (Some(doc), Some(response)) = (sources.get(&op.source), declared(op, status)) else {
         return Ok(Check::Nothing);
@@ -147,10 +183,11 @@ fn prepare(
     let mut bundle = Bundle {
         refs,
         v3_0: version.is_some_and(|v| v.starts_with("3.0")),
+        closing: mode == SchemaCheck::Strict,
         names: HashMap::new(),
         defs: Map::new(),
     };
-    let root = bundle.convert(schema, &holder)?;
+    let root = bundle.whole(schema, &holder)?;
     let schema = json!({"$defs": bundle.defs, "allOf": [root]});
     let in_range = |min: i64, max: i64| {
         move |n: &serde_json::Number| {
@@ -244,12 +281,84 @@ struct Bundle<'a> {
     refs: Refs<'a>,
     /// The Schema Object of OpenAPI 3.0 differs from JSON Schema.
     v3_0: bool,
-    /// Names in `defs` by where the schema comes from.
-    names: HashMap<(Holder, String), String>,
+    /// Whether the objects being converted may only have declared properties.
+    closing: bool,
+    /// Names in `defs` by where the schema comes from and `closing`.
+    names: HashMap<(Holder, String, bool), String>,
     defs: Map<String, Value>,
 }
 
+/// Keywords whose schemas describe the same value as the schema they are in.
+const IN_PLACE: [&str; 7] = ["allOf", "anyOf", "oneOf", "not", "if", "then", "else"];
+
 impl Bundle<'_> {
+    /// Converts the schema that describes all of a value. Only there can
+    /// undeclared properties be told, as the parts of a composition do not
+    /// know what the others declare.
+    fn whole(&mut self, schema: &Value, holder: &Holder) -> Result<Value, String> {
+        let converted = self.convert(schema, holder)?;
+        let decided = ["additionalProperties", "unevaluatedProperties"]
+            .iter()
+            .any(|k| schema.get(k).is_some());
+        if !self.closing || decided || !self.declares(schema, holder, 0) {
+            return Ok(converted);
+        }
+        Ok(match converted {
+            Value::Object(mut map) => {
+                map.insert("unevaluatedProperties".into(), json!(false));
+                map.into()
+            }
+            other => other,
+        })
+    }
+
+    /// Whether `schema`, or a schema it is composed of, declares properties.
+    fn declares(&mut self, schema: &Value, holder: &Holder, depth: usize) -> bool {
+        let Ok((target, target_holder)) = self.refs.follow(schema, holder) else {
+            return false;
+        };
+        let here = |s: &Value| {
+            ["properties", "patternProperties"].iter().any(|k| {
+                let declared = s.get(k).and_then(Value::as_object);
+                declared.is_some_and(|d| !d.is_empty())
+            })
+        };
+        here(schema)
+            || here(&target)
+            || depth < 8
+                && [(schema, holder), (&target, &target_holder)]
+                    .into_iter()
+                    .any(|(s, holder)| {
+                        ["allOf", "anyOf", "oneOf"].iter().any(|k| {
+                            let parts = s.get(k).and_then(Value::as_array);
+                            let mut parts = parts.into_iter().flatten();
+                            parts.any(|p| self.declares(p, holder, depth + 1))
+                        })
+                    })
+    }
+
+    /// Converts a schema below `keyword`.
+    fn below(&mut self, keyword: &str, schema: &Value, holder: &Holder) -> Result<Value, String> {
+        // Closing what a condition looks at would change when it holds.
+        let closing = self.closing;
+        self.closing &= !matches!(keyword, "not" | "if" | "contains");
+        let converted = if IN_PLACE.contains(&keyword) {
+            self.convert(schema, holder)
+        } else {
+            self.whole(schema, holder)
+        };
+        self.closing = closing;
+        let mut converted = converted?;
+        // As an alternative, a bare `type: object` allows any properties.
+        if self.closing
+            && matches!(keyword, "anyOf" | "oneOf")
+            && *schema == json!({"type": "object"})
+        {
+            converted["additionalProperties"] = json!(true);
+        }
+        Ok(converted)
+    }
+
     fn convert(&mut self, schema: &Value, holder: &Holder) -> Result<Value, String> {
         let Some(object) = schema.as_object() else {
             return Ok(schema.clone());
@@ -271,15 +380,20 @@ impl Bundle<'_> {
                 "required" => self.required(object, value, holder),
                 k if SCHEMAS.contains(&k) => match value {
                     Value::Array(items) => {
-                        let items = items.iter().map(|s| self.convert(s, holder));
+                        let items = items.iter().map(|s| self.below(key, s, holder));
                         Value::Array(items.collect::<Result<_, _>>()?)
                     }
-                    s => self.convert(s, holder)?,
+                    s => self.below(key, s, holder)?,
                 },
                 k if SCHEMA_MAPS.contains(&k) && value.is_object() => {
                     let mut map = Map::new();
                     for (name, s) in value.as_object().into_iter().flatten() {
-                        map.insert(name.clone(), self.convert(s, holder)?);
+                        let s = if key == "dependentSchemas" {
+                            self.convert(s, holder)?
+                        } else {
+                            self.whole(s, holder)?
+                        };
+                        map.insert(name.clone(), s);
                     }
                     Value::Object(map)
                 }
@@ -297,7 +411,8 @@ impl Bundle<'_> {
     /// Adds the target of a reference to `defs` and returns its name there.
     fn define(&mut self, reference: &str, holder: &Holder) -> Result<String, String> {
         let place = self.refs.locate(reference, holder)?;
-        if let Some(name) = self.names.get(&place) {
+        let key = (place.0.clone(), place.1.clone(), self.closing);
+        if let Some(name) = self.names.get(&key) {
             return Ok(name.clone());
         }
         let name = format!("schema{}", self.names.len());
@@ -307,7 +422,7 @@ impl Bundle<'_> {
             .ok_or_else(|| format!("cannot follow $ref `{reference}`: nothing is there"))?
             .clone();
         // Named first, so that a schema can refer to itself.
-        self.names.insert(place.clone(), name.clone());
+        self.names.insert(key, name.clone());
         let converted = self.convert(&target, &place.0)?;
         self.defs.insert(name.clone(), converted);
         Ok(name)
@@ -392,6 +507,15 @@ mod tests {
     /// Checks a 200 response of an operation that declares `content`: `None`
     /// when nothing was checked, else the error, empty when it matches.
     fn run(content: Value, content_type: Option<&str>, body: &str) -> Option<String> {
+        run_as(SchemaCheck::On, content, content_type, body)
+    }
+
+    fn run_as(
+        mode: SchemaCheck,
+        content: Value,
+        content_type: Option<&str>,
+        body: &str,
+    ) -> Option<String> {
         let mut sources = Sources::new();
         let composed = json!({"type": "object", "required": ["a", "secret"], "allOf": [
             {"properties": {"secret": {"allOf": [{"type": "string"}, {"writeOnly": true}]}}},
@@ -412,8 +536,12 @@ mod tests {
         if let Some(t) = content_type {
             response.headers.insert("Content-Type".into(), t.into());
         }
-        let first = check(&sources, &op, 200, &response);
-        assert_eq!(first, check(&sources, &op, 200, &response), "kept check");
+        let first = check(&sources, &op, 200, &response, mode);
+        assert_eq!(
+            first,
+            check(&sources, &op, 200, &response, mode),
+            "kept check"
+        );
         first.map(|r| r.error.unwrap_or_default())
     }
 
@@ -479,5 +607,42 @@ mod tests {
         let schema = json!({"$ref": "#/components/schemas/Composed"});
         assert_eq!(json_body(schema.clone(), r#"{"a": 1}"#), "");
         assert!(json_body(schema, "{}").contains("\"a\" is a required"));
+    }
+
+    #[test]
+    fn strict_checks_reject_undeclared_properties_of_whole_objects() {
+        let strict = |schema: &Value, body: &str| {
+            let content = json!({"application/json": {"schema": schema}});
+            run_as(SchemaCheck::Strict, content, Some("application/json"), body).unwrap()
+        };
+        let a = json!({"properties": {"a": {"properties": {"x": {"type": "integer"}}}}});
+        let b = json!({"properties": {"b": {"type": "integer"}}, "required": ["b"]});
+        let all = json!({"allOf": [a, b]});
+        let one = json!({"oneOf": [a, b]});
+        let any = json!({"anyOf": [b, {"type": "object"}]});
+        let not =
+            json!({"properties": {"a": {}}, "not": {"properties": {"a": a}, "required": ["a"]}});
+        let open = json!({"properties": {"a": {}}, "additionalProperties": {"type": "integer"}});
+        for (schema, body, error) in [
+            (&a, r#"{"a": {"x": 1}}"#, ""),
+            (&a, r#"{"a": {"x": 1, "y": 1}}"#, "/a: "),
+            (&all, r#"{"a": {}, "b": 1}"#, ""),
+            (&all, r#"{"b": 1, "c": 1}"#, "'c'"),
+            (&one, r#"{"a": {}}"#, ""),
+            (&one, r#"{"a": {}, "c": 1}"#, "'c'"),
+            (&any, r#"{"c": 1}"#, ""),
+            (&not, r#"{"a": {"a": {"y": 1}}}"#, "not"),
+            (&open, r#"{"c": 1}"#, ""),
+            (&json!({"type": "object"}), r#"{"c": 1}"#, ""),
+        ] {
+            let got = strict(schema, body);
+            assert!(
+                got.contains(error) && got.is_empty() == error.is_empty(),
+                "{schema} {body}: {got}"
+            );
+        }
+        // A wrong value does not make the declared properties undeclared.
+        let got = strict(&all, r#"{"a": {}, "b": "1"}"#);
+        assert_eq!(got, "/b: value is not of type \"integer\"");
     }
 }

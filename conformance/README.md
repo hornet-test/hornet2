@@ -41,7 +41,8 @@ each request must arrive exactly once) and the expected result: whether the
 workflow passed, which steps passed (their last run), optionally the order
 in which steps ran (`attempts`, to check retries and jumps), text that a failed
 step must report (`reasons`), and the workflow outputs. Responses are checked
-against the OpenAPI schemas. Exchanges with the same request are answered in order. An input whose
+against the OpenAPI schemas; with `noAdditionalProperties: true` they may have no
+undeclared properties. Exchanges with the same request are answered in order. An input whose
 value is `MOCK` is replaced by the mock server's URL.
 Sources resolve relative to the case file; every server URL is replaced by
 the mock server's.

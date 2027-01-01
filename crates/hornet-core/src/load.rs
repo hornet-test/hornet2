@@ -18,6 +18,7 @@ use crate::model::ArazzoDocument;
 use crate::openapi::Sources;
 use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
+use crate::schema::SchemaCheck;
 use crate::threshold::{Threshold, ThresholdResult};
 
 /// A workflow to put load on with.
@@ -44,8 +45,8 @@ pub struct LoadOptions {
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
-    /// Like [`RunOptions::check_schema`].
-    pub check_schema: bool,
+    /// Like [`RunOptions::schema_check`].
+    pub schema_check: SchemaCheck,
 }
 
 /// Latency percentiles in milliseconds.
@@ -324,7 +325,7 @@ pub async fn run_load(
             base_url: opts.base_url.clone(),
             client: builder.build().map_err(|e| e.to_string())?,
             no_proxy: opts.no_proxy,
-            check_schema: opts.check_schema,
+            schema_check: opts.schema_check,
             exchanges: None,
         });
     }

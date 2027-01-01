@@ -1,0 +1,25 @@
+# With `--no-additional-properties`, properties may be declared anywhere in a
+# composition, and objects without declared properties stay open.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: declared
+          operationId: getDog
+        - stepId: undeclared
+          operationId: getDog
+workflowId: w
+noAdditionalProperties: true
+exchanges:
+  - request: { method: GET, path: /dog }
+    response: { status: 200, body: { id: 1, name: Rex, barks: true, tags: { any: thing } } }
+  - request: { method: GET, path: /dog }
+    response: { status: 200, body: { id: 1, name: Rex, barks: true, meows: false } }
+expect:
+  passed: false
+  steps: { declared: true, undeclared: false }
+  reasons: { undeclared: "'meows'" }
