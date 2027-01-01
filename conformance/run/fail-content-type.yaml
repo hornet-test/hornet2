@@ -1,0 +1,22 @@
+# A content type the operation does not declare for the status code fails the
+# step, as the content-type check of Redocly Respect does.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: call
+          operationId: getPet
+          parameters: [{ name: id, in: path, value: 1 }]
+          successCriteria: [{ condition: $statusCode == 200 }]
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /pets/1 }
+    response: { status: 200, headers: { content-type: text/html }, body: <h1>Login</h1> }
+expect:
+  passed: false
+  steps: { call: false }
+  reasons: { call: "got text/html" }

@@ -1,5 +1,18 @@
 # 変更履歴
 
+## 未リリース
+
+### 追加
+
+- `hornet run`: 応答の Content-Type と JSON のスキーマを OpenAPI の記述と照合します。**これまで成功していたワークフローが失敗することがあります。** `--no-schema-check` で以前の動作に戻せます
+- `--no-additional-properties`: 上の照合で、スキーマにないプロパティのある応答も失敗にします（`hornet load` では `--schema-check` と一緒に使います）
+- `hornet load --schema-check`: 負荷試験でも同じ照合をします（既定ではしません）
+
+### 修正
+
+- `hornet import har` / `hornet record`: 値が null のことも文字列のこともある項目のスキーマが、null を許していませんでした。以前のバージョンで作った OpenAPI は、スキーマ検査で失敗することがあるので作り直してください
+- OpenAPI の Path Item が別ファイルへの `$ref` のとき、その中の相対的な `$ref` を元のファイルの位置からたどります
+
 ## 0.3.0
 
 実際の通信から Arazzo を作る機能を揃えたリリースです。

@@ -1,0 +1,23 @@
+# OpenAPI 3.0 writes "or null" as `nullable` and exclusive limits as booleans.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas-3.0.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: nulls
+          operationId: getOffer
+        - stepId: free
+          operationId: getOffer
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /offer }
+    response: { status: 200, body: { note: null, price: 1, seller: null } }
+  - request: { method: GET, path: /offer }
+    response: { status: 200, body: { price: 0 } }
+expect:
+  passed: false
+  steps: { nulls: true, free: false }
+  reasons: { free: /price }

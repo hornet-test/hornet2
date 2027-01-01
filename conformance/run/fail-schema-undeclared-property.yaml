@@ -1,0 +1,24 @@
+# With `--no-additional-properties`, as in Redocly Respect without
+# `--allow-additional-properties`, a property the schema does not declare fails
+# the step.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: call
+          operationId: getPet
+          parameters: [{ name: id, in: path, value: 1 }]
+          successCriteria: [{ condition: $statusCode == 200 }]
+workflowId: w
+noAdditionalProperties: true
+exchanges:
+  - request: { method: GET, path: /pets/1 }
+    response: { status: 200, body: { id: 1, name: Rex, color: brown } }
+expect:
+  passed: false
+  steps: { call: false }
+  reasons: { call: "('color'" }

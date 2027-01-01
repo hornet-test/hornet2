@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use hornet_core::{ArazzoDocument, RunOptions, Sources, run_workflow};
+use hornet_core::{ArazzoDocument, RunOptions, SchemaCheck, Sources, run_workflow};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,6 +17,9 @@ struct Case {
     workflow_id: String,
     #[serde(default)]
     inputs: Option<Value>,
+    /// Run with `--no-additional-properties`.
+    #[serde(default)]
+    no_additional_properties: bool,
     exchanges: Vec<Exchange>,
     expect: Expect,
 }
@@ -55,6 +58,9 @@ struct Expect {
     attempts: Option<Vec<String>>,
     #[serde(default)]
     outputs: IndexMap<String, Value>,
+    /// Text the failed criteria of a step must contain.
+    #[serde(default)]
+    reasons: IndexMap<String, String>,
 }
 
 async fn run_case(file: &Path) -> Result<(), String> {
@@ -77,7 +83,16 @@ async fn run_case(file: &Path) -> Result<(), String> {
         for (k, v) in &ex.response.headers {
             resp = resp.insert_header(k.as_str(), v.as_str());
         }
+        // The mock server's own content type would win over a header.
+        let content_type = ex.response.headers.get("content-type");
         resp = match &ex.response.body {
+            Some(body) if content_type.is_some() => {
+                let text = match body {
+                    Value::String(s) => s.clone(),
+                    v => v.to_string(),
+                };
+                resp.set_body_raw(text, content_type.unwrap())
+            }
             Some(Value::String(s)) => resp.set_body_string(s),
             Some(v) => resp.set_body_json(v),
             None => resp,
@@ -95,6 +110,10 @@ async fn run_case(file: &Path) -> Result<(), String> {
         base_url: Some(server.uri()),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         no_proxy: true,
+        schema_check: match case.no_additional_properties {
+            true => SchemaCheck::Strict,
+            false => SchemaCheck::On,
+        },
         exchanges: None,
     };
     let mut inputs = case.inputs.unwrap_or(Value::Object(Default::default()));
@@ -134,6 +153,16 @@ async fn run_case(file: &Path) -> Result<(), String> {
             case.expect.outputs,
             serde_json::to_string_pretty(&report).unwrap()
         ));
+    }
+    for (id, reason) in &case.expect.reasons {
+        let failed = report.steps.iter().filter(|s| s.step_id == *id);
+        let failed = failed.flat_map(|s| s.criteria.iter().filter(|c| !c.passed));
+        let found: Vec<String> = failed
+            .map(|c| format!("{}: {}", c.condition, c.error.as_deref().unwrap_or("")))
+            .collect();
+        if !found.iter().any(|f| f.contains(reason)) {
+            return Err(format!("step {id}: expected `{reason}` in {found:?}"));
+        }
     }
     let unmatched = server.received_requests().await.unwrap_or_default().len();
     if unmatched != case.exchanges.len() {

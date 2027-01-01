@@ -10,8 +10,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hornet_core::har::to_har;
 use hornet_core::model::SourceType;
 use hornet_core::{
-    ArazzoDocument, Diagnostic, RunOptions, Sources, WorkflowReport, has_errors, load_file,
-    run_workflow, validate,
+    ArazzoDocument, Diagnostic, RunOptions, SchemaCheck, Sources, WorkflowReport, has_errors,
+    load_file, run_workflow, validate,
 };
 use serde::Serialize;
 
@@ -61,6 +61,14 @@ enum Command {
         /// Send every request to this base URL instead of the OpenAPI servers.
         #[arg(long)]
         base_url: Option<String>,
+        /// Do not compare responses with the content types and schemas in the
+        /// OpenAPI description.
+        #[arg(long)]
+        no_schema_check: bool,
+        /// Also fail responses with properties their schema does not declare.
+        /// Schemas that declare none or set additionalProperties stay as they are.
+        #[arg(long, conflicts_with = "no_schema_check")]
+        no_additional_properties: bool,
         /// Output format.
         #[arg(long, value_enum, default_value_t = RunFormat::Text)]
         format: RunFormat,
@@ -98,6 +106,14 @@ enum ImportCommand {
         #[arg(long)]
         force: bool,
     },
+}
+
+fn schema_check(on: bool, strict: bool) -> SchemaCheck {
+    match (on, strict) {
+        (false, _) => SchemaCheck::Off,
+        (true, false) => SchemaCheck::On,
+        (true, true) => SchemaCheck::Strict,
+    }
 }
 
 fn parse_input(s: &str) -> Result<(String, String), String> {
@@ -161,10 +177,19 @@ fn main() -> ExitCode {
             workflows,
             inputs,
             base_url,
+            no_schema_check,
+            no_additional_properties,
             format,
             junit,
             har,
         } => {
+            let opts = RunOptions {
+                base_url,
+                client: reqwest::Client::new(),
+                no_proxy: false,
+                schema_check: schema_check(!no_schema_check, no_additional_properties),
+                exchanges: har.is_some().then(Default::default),
+            };
             let runtime = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
                 Err(e) => {
@@ -172,7 +197,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            runtime.block_on(run(&file, &workflows, inputs, base_url, format, junit, har))
+            runtime.block_on(run(&file, &workflows, inputs, opts, format, junit, har))
         }
     }
 }
@@ -181,17 +206,11 @@ async fn run(
     file: &std::path::Path,
     workflows: &[String],
     inputs: Vec<(String, String)>,
-    base_url: Option<String>,
+    opts: RunOptions,
     format: RunFormat,
     junit_file: Option<PathBuf>,
     har_file: Option<PathBuf>,
 ) -> ExitCode {
-    let opts = RunOptions {
-        base_url,
-        client: reqwest::Client::new(),
-        no_proxy: false,
-        exchanges: har_file.is_some().then(Default::default),
-    };
     let (doc, sources) = match open(file, &opts.client).await {
         Ok(o) => o,
         Err(e) => {

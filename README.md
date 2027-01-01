@@ -60,6 +60,11 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
 - OpenAPI の operationId / operationPath を解決し、パラメーター・リクエストボディを実行時式で組み立てて送信
 - successCriteria（simple / regex / jsonpath）を評価し、ステップとワークフローの outputs を計算
 - successCriteria がないステップは、ステータスコードが OpenAPI の responses に宣言されていれば成功（Respect と同じ。宣言がなければ 2xx）
+- 応答を OpenAPI の記述と照合し、宣言にない Content-Type や、スキーマに合わない JSON ならステップを失敗にします。successCriteria があっても照合します（次のリリースから。`--no-schema-check` で止められます）
+  - スキーマにないプロパティは許します（Respect の `--allow-additional-properties` と同じ）。`--no-additional-properties` を付けると、Respect の既定と同じく失敗にします。`properties` が空か、`additionalProperties` を書いたスキーマには影響しません。`allOf` や `oneOf` だけで組み立てたスキーマも調べるので、そこは Respect より厳しくなります
+  - OpenAPI 3.0 の `nullable` と 3.1 のスキーマに対応し、`writeOnly` の必須項目は応答になくてもかまいません。`format` も検査します
+  - 応答とスキーマの `$ref` は、同じ文書とローカルの別ファイルをたどります。たどれないときはステップが失敗します
+  - メッセージには場所（`/items/0/id`）と理由だけを出し、応答の値は出しません。JSON 以外の本文と応答ヘッダーは照合しません
 - Redocly Respect の `x-security`（apiKey・basic・bearer、トークンを渡す oauth2 / openIdConnect）と `x-operation` に対応
 - OpenAPI の認証スキームと Path Item に書いた `$ref` は、同じ文書とローカルの別ファイルをたどります。URL の先にある別文書はたどりません
 - ワークフローに `x-cookie-jar: true`（hornet の拡張）があると、応答の Cookie をリダイレクト先と後のステップへ引き継ぎます。呼び出したワークフローとも共有します。GET・HEAD 以外のリクエストには、ブラウザと同じく `Origin` と `Sec-Fetch-Site: same-origin` も付けます（Django や Rails の CSRF 対策が確認するため。ステップで指定したヘッダーが優先）。付けなければ Cookie は引き継ぎません（Respect と同じ）
@@ -87,6 +92,7 @@ hornet load my-workflows.arazzo.yaml --mix-from traffic.har --rate 100
 - `--stage 時間:目標` を並べると、負荷を 0 から順に直線的に増減します。目標は VU 数（`30s:50`）か 1 秒あたりの開始数（`30s:200/s`）で、混ぜて使うことはできません。開始数のときの `--vus` は同時に動く上限です
 - `-w` を複数並べると、`ID=重み` の比率で混ぜて実行します。入力（`-i`）は共通です
 - `--mix-from HAR` は、記録した通信に含まれる操作の数に最も近くなるように、各ワークフローの比率を決めます（`-w` で候補を絞れます）。決めた比率と、操作ごとの「記録での割合 → 計画した割合」を stderr に出します。OpenAPI にないリクエストは数えません。ワークフローのステップは 1 回ずつ実行するものとして数え、`goto` と `retry` は考えません。再現するのは比率だけで、記録した時刻や速さは再現しません
+- 応答のスキーマは照合しません。`--schema-check` を付けると `hornet run` と同じ照合をしますが、JSON の本文をすべて読むので、大きな応答では出せる負荷が大きく下がります。`--no-additional-properties` も一緒に使えます
 - 接続は VU ごとに使い回し、Cookie は反復ごとに空にします
 - `--threshold` で合格の条件を指定します（繰り返し可）。`p50`・`p95`・`p99`・`mean`・`max` は `500ms` や `2s`、`errors`（失敗した反復の割合）と `dropped` は `1%`、`rps`（1 秒あたりのリクエスト数）は数で書きます。`login:p95<200ms` や `checkout/login:errors<1%` のようにステップごとにも指定できます（`rps` と `dropped` を除く）
 - 終了コードは 0 = すべての条件を満たした、1 = 満たさない条件がある、2 = ファイルや指定が使えない。全体の `errors` に条件がないときは、失敗した反復が 1 つでもあれば 1 です
@@ -137,6 +143,7 @@ Redocly Respect での実行（2.99.0 で確認）:
 - 画面の値として取り出すのは `<input type="hidden">` と `<meta>` だけです。スクリプト内に埋め込まれた値は入力になります
 - multipart とバイナリのリクエストボディ、および未対応の Content-Type のボディは、理由（未対応の場合は Content-Type 名も含む）を警告して省略します
 - 同じ名前のクエリパラメーターはマップで表せないため、`in: querystring` のパラメーター 1 つにまとめます。このパラメーターに実行時に差し込まれる値はパーセントエンコードされません
+- 作る OpenAPI のスキーマは、記録した応答だけから推定します。記録では常に文字列だった項目が後で null になると、`hornet run` のスキーマ検査で失敗します（`--no-additional-properties` なら、記録になかった項目が増えたときも）。OpenAPI を直すか `--no-schema-check` を付けてください
 - メールアドレスやユーザー名のような個人データは秘密として扱われず、リテラルのまま残ります
 
 検査項目ごとのテストケースは [conformance/](conformance/) にあります。

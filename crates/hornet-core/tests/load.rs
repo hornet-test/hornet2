@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use hornet_core::{
-    LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Target, parse_str, run_load,
+    LoadOptions, LoadReport, LoadWorkflow, Profile, SchemaCheck, Sources, Target, parse_str,
+    run_load,
 };
 use serde_json::json;
 use wiremock::matchers::{body_json, header, header_exists, method, path};
@@ -36,13 +37,29 @@ async fn load_with(
     rate: Option<f64>,
     thresholds: &[&str],
 ) -> Result<LoadReport, String> {
+    load_checked(server, vus, rate, thresholds, SchemaCheck::Off).await
+}
+
+async fn load_checked(
+    server: &MockServer,
+    vus: usize,
+    rate: Option<f64>,
+    thresholds: &[&str],
+    schema_check: SchemaCheck,
+) -> Result<LoadReport, String> {
     let doc = parse_str(DOC).unwrap();
     let mut sources = Sources::new();
     sources.insert(
         "api",
         json!({"paths": {
             "/login": {"post": {"operationId": "login"}},
-            "/items": {"get": {"operationId": "items"}},
+            "/items": {"get": {"operationId": "items", "responses": {"200": {
+                "description": "ok",
+                "content": {"application/json": {"schema": {
+                    "properties": {"count": {"type": "integer"}, "next": {"type": "string"}},
+                    "required": ["next"],
+                }}},
+            }}}},
         }}),
     );
     let shop = LoadWorkflow {
@@ -60,6 +77,7 @@ async fn load_with(
         thresholds: thresholds.iter().map(|t| t.parse().unwrap()).collect(),
         base_url: Some(server.uri()),
         no_proxy: true,
+        schema_check,
     };
     run_load(doc, sources, vec![shop], &opts).await
 }
@@ -110,6 +128,20 @@ async fn failed_criteria_are_counted() {
     assert_eq!(report.steps["shop/login"].failed, 0);
     let message = "shop/items: criterion failed: $response.body#/count == 1";
     assert_eq!(report.errors[message], report.iterations);
+}
+
+#[tokio::test]
+async fn schemas_are_checked_on_request() {
+    let server = server(1).await;
+    let report = load(&server, 1, None).await;
+    assert_eq!(report.failed_iterations, 0, "{report:?}");
+    let report = load_checked(&server, 2, None, &[], SchemaCheck::On)
+        .await
+        .unwrap();
+    assert_eq!(report.steps["shop/items"].failed, report.iterations);
+    let message = "shop/items: criterion failed: response body matches the schema \
+                   (\"next\" is a required property)";
+    assert_eq!(report.errors[message], report.iterations, "{report:?}");
 }
 
 #[tokio::test]

@@ -1,0 +1,20 @@
+# References in a Path Item from another file start from that file.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: call
+          operationId: getOwner
+          successCriteria: [{ condition: $statusCode == 200 }]
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /owners }
+    response: { status: 200, body: {} }
+expect:
+  passed: false
+  steps: { call: false }
+  reasons: { call: "email" }

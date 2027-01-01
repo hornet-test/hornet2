@@ -1,0 +1,42 @@
+# Responses that match the OpenAPI description: properties the schema does not
+# mention are allowed (JSON Schema 2020-12), required writeOnly properties may be
+# missing, an exact status code wins over a range, and references may be
+# recursive or lead to another file.
+arazzo:
+  arazzo: 1.1.0
+  info: { title: schemas, version: 1.0.0 }
+  sourceDescriptions:
+    - { name: api, url: sources/schemas.openapi.yaml }
+  workflows:
+    - workflowId: w
+      steps:
+        - stepId: pet
+          operationId: getPet
+          parameters: [{ name: id, in: path, value: 1 }]
+        - stepId: missing
+          operationId: getPet
+          parameters: [{ name: id, in: path, value: 1 }]
+          successCriteria: [{ condition: $statusCode == 404 }]
+        - stepId: tree
+          operationId: getTree
+        - stepId: owner
+          operationId: getOwner
+workflowId: w
+exchanges:
+  - request: { method: GET, path: /pets/1 }
+    response:
+      status: 200
+      headers: { content-type: application/json; charset=utf-8 }
+      body: { id: 1, name: Rex, nickname: null, born: "2020-02-29", color: brown }
+  - request: { method: GET, path: /pets/1 }
+    response:
+      status: 404
+      headers: { content-type: application/problem+json }
+      body: { title: no such pet }
+  - request: { method: GET, path: /tree }
+    response: { status: 200, body: { name: a, folders: [{ name: b, folders: [] }] } }
+  - request: { method: GET, path: /owners }
+    response: { status: 200, body: { email: ann@example.com } }
+expect:
+  passed: true
+  steps: { pet: true, missing: true, tree: true, owner: true }

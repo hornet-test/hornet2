@@ -28,6 +28,7 @@ use crate::model::{
 };
 use crate::openapi::Sources;
 use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
+use crate::schema::SchemaCheck;
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -37,6 +38,9 @@ pub struct RunOptions {
     pub client: reqwest::Client,
     /// Ignore proxy settings in the clients made for `x-cookie-jar` workflows.
     pub no_proxy: bool,
+    /// Fails steps whose response does not match the OpenAPI description:
+    /// its content type and, for JSON, its schema.
+    pub schema_check: SchemaCheck,
     /// Collects every request sent, in order, for a HAR file.
     pub exchanges: Option<Arc<Mutex<Vec<Exchange>>>>,
 }
@@ -733,6 +737,10 @@ async fn run_step(
     let (status, response) = result?;
     sr.status_code = Some(status);
     rt.status_code = Some(status);
+    // Before the criteria, which then read the body this had to parse.
+    let schema_check = op
+        .as_ref()
+        .and_then(|op| crate::schema::check(sources, op, status, &response, opts.schema_check));
     rt.response = Some(response);
     rt.outputs.clear();
 
@@ -741,6 +749,7 @@ async fn run_step(
     } else {
         criteria::evaluate_all(&step.success_criteria, rt)
     };
+    sr.criteria.extend(schema_check);
     step_outputs(step, rt, sr)
 }
 
@@ -1017,6 +1026,7 @@ mod tests {
             base_url,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             no_proxy: true,
+            schema_check: SchemaCheck::On,
             exchanges: None,
         };
         run_workflow(&doc, &sources, "w", json!({}), &opts).await

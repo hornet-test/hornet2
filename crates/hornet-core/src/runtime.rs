@@ -7,6 +7,7 @@
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -57,6 +58,14 @@ impl ReceivedBody {
         })
     }
 
+    /// The body if it is valid JSON.
+    fn json(&self) -> Option<&Value> {
+        // Text that is not JSON is kept as a string, as a JSON string is.
+        let value = self.value();
+        let is_json = !value.is_string() || serde_json::from_str::<IgnoredAny>(&self.text).is_ok();
+        is_json.then_some(value)
+    }
+
     fn at(&self, pointer: &JsonPointer) -> Option<Value> {
         let read_text = !pointer.is_root()
             && self.value.get().is_none()
@@ -74,6 +83,11 @@ impl MessageData {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The received body: `None` when it is empty, an error when it is not JSON.
+    pub(crate) fn received_json(&self) -> Option<Result<&Value, ()>> {
+        self.received.as_ref().map(|r| r.json().ok_or(()))
     }
 
     fn body(&self) -> Option<&Value> {
