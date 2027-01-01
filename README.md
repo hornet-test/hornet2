@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 実行 | `hornet run` で Arazzo を実行し、JSON・JUnit で結果を出す | v0.2 |
 | キャプチャから生成 | `hornet import har` で HAR から、`hornet record` で記録プロキシから、ステップ間のデータ依存まで推定した Arazzo と OpenAPI を作る | v0.3 |
-| 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | M3（開発中） |
+| 負荷試験 | 同じ Arazzo を `hornet load` で VU 数・RPS を指定して流す | v0.4 |
 | トレース連携 | `traceparent` を付けて送り、失敗したステップからバックエンドのトレースへ飛ぶ | M4 |
 
 機能テストだけなら [Redocly Respect](https://redocly.com/docs/cli/commands/respect) で十分です。
@@ -27,11 +27,11 @@ hornet2 は Respect で動く Arazzo をそのまま受け付け、その先の�
 
 ```bash
 target=x86_64-unknown-linux-musl   # aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
-curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.3.0/hornet-$target.tar.gz" | tar xz
+curl -fsSL "https://github.com/hornet-test/hornet2/releases/download/v0.4.0/hornet-$target.tar.gz" | tar xz
 ./hornet-$target/hornet --version
 ```
 
-ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.3.0 hornet-cli` で入ります。
+ソースからは `cargo install --locked --git https://github.com/hornet-test/hornet2 --tag v0.4.0 hornet-cli` で入ります。
 変更点は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## いま使えるもの
@@ -78,7 +78,7 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
 - `--har FILE` で、送ったリクエストと応答を順に HAR 1.2 で書き出します（リトライ、ネストしたワークフロー、送信に失敗したリクエストを含む）。`Authorization`・Cookie・`x-security` の値と、秘密らしい名前のヘッダー・クエリ・ボディ項目の値は `masked-0001` のような値に置き換え、同じ値がほかの場所に現れたときも置き換えます。同じ値は同じ置き換えになるので、どの応答のトークンをどのリクエストが送ったかは追えます。秘密らしい名前のない個人データはそのまま残ります。リダイレクトは最終応答だけを記録し、`comment` に行き先を書きます
 - `application/x-www-form-urlencoded` のオブジェクト payload はフォームエンコードして送信（配列は同じキーを繰り返す）
 
-`hornet load` は同じワークフローで負荷をかけます（開発中です。次のリリースまでにオプションと出力が変わることがあります）。自分が管理するサーバーにだけ使ってください。
+`hornet load` は同じワークフローで負荷をかけます。自分が管理するサーバーにだけ使ってください。
 
 ```bash
 hornet load my-workflows.arazzo.yaml -w checkout --vus 50 --duration 30s
@@ -174,11 +174,11 @@ Redocly Respect での実行（2.99.0 で確認）:
 ## GitHub Actions で使う
 
 リポジトリのルートが composite action になっているので、別のリポジトリから
-`uses: hornet-test/hornet2@v0.3.0` で `hornet run` を実行できます。
+`uses: hornet-test/hornet2@v0.4.0` で `hornet run` を実行できます。
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: hornet-test/hornet2@v0.3.0
+- uses: hornet-test/hornet2@v0.4.0
   with:
     file: workflows/petstore.arazzo.yaml
     workflows: |
