@@ -790,7 +790,7 @@ async fn load_reads_inputs_from_a_data_file() {
     let (code, _, err) = load(&one, &["--once", "get"]);
     assert_eq!(code, Some(2));
     assert!(err.contains("needs --data-per vu"), "{err}");
-    let think = ["--think", "1ms-2ms", "--duration", "300ms"];
+    let think = ["--think-time", "1ms-2ms", "--duration", "300ms"];
     let (code, out, err) = load(&one, &think);
     assert_eq!(code, Some(0), "{out}{err}");
     let (code, _, err) = load(&one, &["--unique", "id=same"]);

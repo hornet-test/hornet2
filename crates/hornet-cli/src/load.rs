@@ -51,7 +51,7 @@ pub struct LoadArgs {
     /// `1s-3s` for a random time in between. `list:5s-10s` sets it for one step
     /// (repeatable).
     #[arg(long, value_name = "[STEP:]TIME")]
-    think: Vec<Think>,
+    think_time: Vec<Think>,
     /// Send every request to this base URL instead of the OpenAPI servers.
     #[arg(long)]
     base_url: Option<String>,
@@ -216,7 +216,7 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         },
         unique: args.unique,
         once: args.once,
-        think: args.think,
+        think: args.think_time,
         base_url: args.base_url,
         no_proxy: false,
         schema_check: crate::schema_check(args.schema_check, args.no_additional_properties),
