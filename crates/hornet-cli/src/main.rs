@@ -212,13 +212,11 @@ fn main() -> ExitCode {
         } => {
             let opts = RunOptions {
                 base_url,
-                client: match reqwest::Client::builder().timeout(timeout).build() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("failed to start: {e}");
-                        return ExitCode::from(2);
-                    }
-                },
+                // Fails only where `Client::new` would panic too.
+                client: reqwest::Client::builder()
+                    .timeout(timeout)
+                    .build()
+                    .expect("the HTTP client starts"),
                 no_proxy: false,
                 timeout: Some(timeout),
                 schema_check: schema_check(!no_schema_check, no_additional_properties),
