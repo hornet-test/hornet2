@@ -34,6 +34,8 @@ fn options(server: &MockServer, vus: usize, target: Target, assign: Assign) -> L
         unique: vec![("mail".into(), "u-{}@example.com".into())],
         once: Vec::new(),
         think: Vec::new(),
+        interval: None,
+        on_interval: None,
         base_url: Some(server.uri()),
         no_proxy: true,
         schema_check: SchemaCheck::Off,

@@ -19,8 +19,11 @@ use crate::openapi::Sources;
 use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
 use crate::schema::SchemaCheck;
+use tokio::time::MissedTickBehavior;
+
 use crate::think::{Pauses, Think};
 use crate::threshold::{Threshold, ThresholdResult, find_step};
+use crate::timeline::{Interval, Timeline, default_interval};
 
 /// A workflow to put load on with.
 #[derive(Debug, Clone)]
@@ -75,6 +78,11 @@ pub struct LoadOptions {
     /// number of VUs this includes the last step of an iteration. Iterations
     /// that wait when the profile ends are left there and count as interrupted.
     pub think: Vec<Think>,
+    /// Length of the intervals in [`LoadReport::timeline`]; by default a round
+    /// time that makes 20 or fewer.
+    pub interval: Option<Duration>,
+    /// Called with each interval as it ends.
+    pub on_interval: Option<fn(&Interval)>,
     pub base_url: Option<String>,
     /// Ignore proxy settings.
     pub no_proxy: bool,
@@ -153,6 +161,9 @@ pub struct LoadReport {
     pub steps: IndexMap<String, StepStats>,
     /// Failure messages and how often each occurred.
     pub errors: BTreeMap<String, u64>,
+    /// The results over time. The last interval goes on until the last
+    /// iteration ends.
+    pub timeline: Vec<Interval>,
 }
 
 /// Distinct failure messages to keep; messages can hold generated values.
@@ -289,7 +300,7 @@ impl Stats {
     }
 }
 
-fn latency(h: &Histogram<u64>) -> Latency {
+pub(crate) fn latency(h: &Histogram<u64>) -> Latency {
     let ms = |us: u64| us as f64 / 1000.0;
     Latency {
         count: h.len(),
@@ -470,6 +481,9 @@ fn last_step(report: &WorkflowReport) -> Option<(&str, &str)> {
 /// How long waiting iterations have to report when a run is stopped.
 const LEAVE_TIME: Duration = Duration::from_millis(200);
 
+/// Shorter intervals hold too little to tell anything.
+const MIN_INTERVAL: Duration = Duration::from_millis(100);
+
 /// Why a run ended with iterations under way.
 enum Cut {
     Stopped,
@@ -506,6 +520,11 @@ pub async fn run_load(
         .map(|step| find_step(&doc, &ids, step))
         .collect::<Result<_, _>>()
         .map_err(|why| format!("step to run once: {why}"))?;
+    let run = opts.profile.duration();
+    let interval = opts.interval.unwrap_or_else(|| default_interval(run));
+    if interval < MIN_INTERVAL {
+        return Err(format!("the interval must be at least {MIN_INTERVAL:?}"));
+    }
     let mut think = opts.think.clone();
     for t in &mut think {
         if let Some(step) = &t.step {
@@ -548,17 +567,18 @@ pub async fn run_load(
     // Iterations started of each workflow.
     let begun: Arc<Vec<AtomicU64>> =
         Arc::new(workflows.iter().map(|_| AtomicU64::new(0)).collect());
+    let timeline = Arc::new(Timeline::new(SHARDS));
     let mut vus = tokio::task::JoinSet::new();
     for (vu, run_opts) in clients.into_iter().enumerate() {
         let (doc, sources, shards) = (doc.clone(), sources.clone(), shards.clone());
         let (schedule, picker, inputs) = (schedule.clone(), picker.clone(), inputs.clone());
         let (workflows, begun, once) = (workflows.clone(), begun.clone(), once.clone());
-        let pauses = pauses.clone();
+        let (pauses, timeline) = (pauses.clone(), timeline.clone());
         vus.spawn(async move {
             // Workflows that stay logged in must not share their cookies.
             let pools = if once.is_empty() { 1 } else { workflows.len() };
             let sessions: Vec<SessionPool> = (0..pools)
-                .map(|_| SessionPool::new(once.clone(), pauses.clone()))
+                .map(|_| SessionPool::new(once.clone(), pauses.clone(), (timeline.clone(), vu)))
                 .collect();
             let mut pause = Duration::ZERO;
             while schedule.wait(vu, pause).await {
@@ -568,6 +588,7 @@ pub async fn run_load(
                 let picked = picker.pick();
                 let w = &workflows[picked];
                 begun[picked].fetch_add(1, Ordering::Relaxed);
+                timeline.iteration_started();
                 let inputs = inputs.of(w, row, n);
                 let sessions = &sessions[picked % pools];
                 let report = run_pooled(&doc, &sources, &w.id, inputs, &run_opts, sessions).await;
@@ -588,8 +609,27 @@ pub async fn run_load(
     let mut stop = std::pin::pin!(stop);
     let longest = opts.profile.duration().saturating_add(opts.grace);
     let mut grace_over = std::pin::pin!(tokio::time::sleep(longest));
+    let mut intervals: Vec<Interval> = Vec::new();
+    let mut end_interval = |to: f64| {
+        let from = intervals.last().map_or(0.0, |i| i.to);
+        let ended = timeline.cut(from, to, &opts.profile);
+        if let Some(f) = opts.on_interval {
+            f(&ended);
+        }
+        intervals.push(ended);
+    };
+    let first = (started + interval).into();
+    let mut ticks = tokio::time::interval_at(first, interval);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let cut = loop {
         tokio::select! {
+            _ = ticks.tick() => {
+                let now = started.elapsed();
+                // What is left is long enough to be an interval of its own.
+                if now + interval / 2 <= run {
+                    end_interval(now.as_secs_f64());
+                }
+            }
             joined = vus.join_next() => match joined {
                 Some(joined) => joined.map_err(|e| format!("a virtual user stopped: {e}"))?,
                 None => break None,
@@ -606,6 +646,7 @@ pub async fn run_load(
     }
     let seconds = started.elapsed().as_secs_f64();
     vus.shutdown().await;
+    end_interval(seconds);
 
     let mut total = Stats::new();
     for shard in shards.iter() {
@@ -676,6 +717,7 @@ pub async fn run_load(
             })
             .collect(),
         errors: total.errors,
+        timeline: intervals,
         workflows: total.workflows,
     };
     report.thresholds = thresholds.iter().map(|t| t.check(&report)).collect();

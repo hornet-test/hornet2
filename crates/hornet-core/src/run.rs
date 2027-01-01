@@ -31,6 +31,7 @@ use crate::openapi::Sources;
 use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
 use crate::schema::SchemaCheck;
 use crate::think::Pauses;
+use crate::timeline::Timeline;
 
 /// How requests are sent.
 #[derive(Debug, Clone, Default)]
@@ -97,6 +98,8 @@ pub(crate) struct SessionPool {
     done: Mutex<IndexMap<String, Done>>,
     /// Waits between steps.
     pauses: Option<Arc<Pauses>>,
+    /// Where steps are counted as they end, and the number of the VU.
+    timeline: Option<(Arc<Timeline>, usize)>,
     /// Set when a run was left at a wait, because the load run ends.
     left: AtomicBool,
 }
@@ -112,10 +115,15 @@ struct Done {
 }
 
 impl SessionPool {
-    pub(crate) fn new(once: Vec<String>, pauses: Arc<Pauses>) -> Self {
+    pub(crate) fn new(
+        once: Vec<String>,
+        pauses: Arc<Pauses>,
+        timeline: (Arc<Timeline>, usize),
+    ) -> Self {
         SessionPool {
             once,
             pauses: Some(pauses),
+            timeline: Some(timeline),
             ..SessionPool::default()
         }
     }
@@ -388,6 +396,9 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let mut sr = self.step(workflow, step, &mut rt, &scope).await;
+                if let Some((timeline, vu)) = &self.sessions.timeline {
+                    timeline.record(*vu, &workflow.workflow_id, &sr);
+                }
                 if self.sessions.left() {
                     // The step called a workflow that was left. That alone is
                     // no failure.

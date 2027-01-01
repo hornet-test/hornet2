@@ -154,6 +154,15 @@ impl Profile {
         self.by_rate.then(|| (total - 1e-6).ceil() as u64)
     }
 
+    /// The VUs or the rate between two times, on average. After the end, the
+    /// time until then counts.
+    pub(crate) fn mean(&self, from: f64, to: f64) -> f64 {
+        let to = to.min(self.duration().as_secs_f64());
+        let area = |s: &Segment| s.iterations_until(to) - s.iterations_until(from);
+        let total: f64 = self.segments.iter().map(area).sum();
+        if to > from { total / (to - from) } else { 0.0 }
+    }
+
     /// When VU number `vu` may next start an iteration, from `now` on.
     pub(crate) fn vu_active(&self, vu: usize, now: f64) -> Option<f64> {
         let level = vu as f64 + 0.5;
@@ -232,6 +241,8 @@ mod tests {
         let p = profile(&["4s:4", "2s:4", "4s:0"]).unwrap();
         assert_eq!((p.max_vus(), p.planned()), (Some(4), None));
         assert_eq!(p.duration(), Duration::from_secs(10));
+        assert_eq!((p.mean(0.0, 2.0), p.mean(3.0, 5.0)), (1.0, 3.75));
+        assert_eq!((p.mean(8.0, 20.0), p.mean(11.0, 12.0)), (1.0, 0.0));
         assert_eq!(p.vu_active(0, 0.0), Some(0.5));
         assert_eq!(p.vu_active(3, 0.0), Some(3.5));
         assert_eq!(p.vu_active(3, 5.0), Some(5.0));
