@@ -62,7 +62,7 @@ fn body_schema(body: &BodyKind, ct: Option<&str>) -> Option<(String, Value)> {
                 .map(|(n, _)| (n.clone(), json!({"type": "string"})))
                 .collect();
             Some((
-                "application/x-www-form-urlencoded".into(),
+                ct.unwrap_or("application/x-www-form-urlencoded").into(),
                 json!({"type": "object", "properties": props}),
             ))
         }
@@ -172,7 +172,10 @@ fn build_request_body(model: &RequestModel) -> Option<RequestBody> {
             v.clone(),
         )),
         BodyModel::Form(fields) => Some(req_body(
-            "application/x-www-form-urlencoded",
+            model
+                .content_type
+                .as_deref()
+                .unwrap_or("application/x-www-form-urlencoded"),
             Value::Object(
                 fields
                     .iter()

@@ -11,6 +11,7 @@ pub mod load;
 pub mod loader;
 pub mod mix;
 pub mod model;
+mod multipart;
 pub mod openapi;
 pub mod pointer;
 pub mod profile;

@@ -27,6 +27,7 @@ use crate::model::{
     ArazzoDocument, Components, Criterion, FailureAction, FailureActionType, OrReusable,
     OutputValue, Parameter, ParameterLocation, Step, SuccessAction, SuccessActionType, Workflow,
 };
+use crate::multipart::{self, is_multipart};
 use crate::openapi::Sources;
 use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text};
 use crate::schema::SchemaCheck;
@@ -787,6 +788,14 @@ async fn run_step(
         let bytes = match &payload {
             Value::String(s) if !content_type.contains("json") => s.clone(),
             Value::Object(_) if is_form_content_type(content_type) => form_encode(&payload)?,
+            Value::Object(fields) if is_multipart(content_type) => {
+                let (bytes, content_type) = multipart::encode(fields);
+                // Without the boundary in it, the server cannot read the body.
+                let other = |k: &String, _: &mut String| !k.eq_ignore_ascii_case("content-type");
+                request.headers.retain(other);
+                request.headers.insert("Content-Type".into(), content_type);
+                bytes
+            }
             other => other.to_string(),
         };
         if request.header("content-type").is_none() {
@@ -1391,5 +1400,26 @@ mod tests {
         let steps = "      - stepId: a\n        operationId: t\n        requestBody: {contentType: application/x-www-form-urlencoded, payload: {name: Rex II, tags: [a, b]}}\n";
         let r = run_yaml(steps, Some(server.uri())).await;
         assert!(r.passed, "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn sends_multipart_forms() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        // A content type given as a header would lack the boundary.
+        let steps = "      - stepId: a\n        operationId: t\n        parameters: [{name: content-type, in: header, value: multipart/form-data}]\n        requestBody: {contentType: multipart/form-data, payload: {name: Rex II, tags: [a, b]}}\n";
+        let r = run_yaml(steps, Some(server.uri())).await;
+        assert!(r.passed, "{r:?}");
+        let sent = &server.received_requests().await.unwrap()[0];
+        let types: Vec<_> = sent.headers.get_all("content-type").iter().collect();
+        assert_eq!(types.len(), 1, "{types:?}");
+        let parts = multipart::parse(&sent.body, types[0].to_str().unwrap()).unwrap();
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["name", "tags", "tags"]);
+        assert_eq!(&sent.body[parts[0].value.clone()], b"Rex II");
     }
 }

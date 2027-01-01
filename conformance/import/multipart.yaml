@@ -1,0 +1,17 @@
+# Forms sent as multipart/form-data keep their fields, unless one is a file.
+name: multipart
+har: captures/multipart.har
+expect:
+  steps: 8
+  dependencies:
+    - {consumer: post-comments, producer: post-login, output: thread_id}
+    - {consumer: post-drafts, producer: post-login, output: thread_id}
+  inputs: [password]
+  warnings_contain:
+    - "step post-avatar: multipart request body has a file; omitted"
+    - "step post-avatar-2: multipart request body has a file; omitted"
+    - "step post-mixed: multipart request body is not a form; omitted"
+    - "step post-broken: multipart request body could not be read; omitted"
+    - "step post-empty: multipart request body is missing from the capture; omitted"
+  forbidden:
+    - cap-password-Mp7
