@@ -528,36 +528,57 @@ async fn load_reports_requests_and_failures() {
     }
 }
 
-/// Ctrl-C reports what the run has so far, even with a request under way.
+/// Ctrl-C reports what the run has so far. The server closes each connection
+/// on its second request and answers every other one with 503.
 #[cfg(unix)]
-#[tokio::test]
-async fn load_reports_partial_results_when_interrupted() {
-    let server = server().await;
+#[test]
+fn load_reports_partial_results_when_interrupted() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    let (answered, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            let status = ["200 OK", "503 Busy"][n % 2];
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\r\n{{\"name\":\"Rex\"}}"
+            );
+            let _ = answered.send(());
+            let _ = stream.read(&mut buffer);
+        }
+    });
     let file = arazzo_file("load-stop.yaml");
-    let args = ["load", &file, "--base-url", &server.uri(), "-w", "get-pet"];
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_hornet"))
-        .args(args)
-        .args(["-i", "id=1", "--duration", "10m", "--format", "json"])
+        .args(["load", &file, "--base-url", &uri, "-w", "get-pet"])
+        .args(["-i", "id=1", "--vus", "1", "--duration", "10m"])
         .env("NO_PROXY", "127.0.0.1")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    while server.received_requests().await.unwrap().len() < 20 {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    for _ in 0..20 {
+        let wait = std::time::Duration::from_secs(30);
+        answers.recv_timeout(wait).expect("a request");
     }
-    let pid = child.id().to_string();
     let killed = std::process::Command::new("kill")
-        .args(["-INT", &pid])
+        .args(["-INT", &child.id().to_string()])
         .status();
     assert!(killed.unwrap().success());
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130));
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        (&json["stopped"], &json["passed"]),
-        (&true.into(), &false.into())
-    );
-    assert!(json["iterations"].as_u64().unwrap() > 0, "{json}");
+    let out = String::from_utf8(out.stdout).unwrap();
+    for text in [
+        "stopped before the end; ",
+        " requests sent again after their connection closed",
+        "    passed only: p50 ",
+        " x 200, ",
+        " x 503\n",
+    ] {
+        assert!(out.contains(text), "no `{text}` in {out}");
+    }
 }
 
 #[tokio::test]
