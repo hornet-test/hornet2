@@ -25,6 +25,7 @@ mod schema;
 pub mod think;
 pub mod threshold;
 mod timeline;
+pub mod timing;
 mod trace;
 pub mod validate;
 

@@ -25,6 +25,7 @@ use tokio::time::MissedTickBehavior;
 use crate::think::{Pauses, Think};
 use crate::threshold::{Threshold, ThresholdResult, find_step};
 use crate::timeline::{Interval, Timeline, default_interval};
+use crate::timing::client_builder;
 use crate::trace::{SpanContext, in_share};
 
 /// A workflow to put load on with.
@@ -601,7 +602,7 @@ pub async fn run_load(
         Arc::new((0..SHARDS).map(|_| Mutex::new(Stats::new())).collect());
     let mut clients = Vec::new();
     for _ in 0..opts.vus {
-        let mut builder = reqwest::Client::builder().timeout(opts.timeout);
+        let mut builder = client_builder()?.timeout(opts.timeout);
         if opts.no_proxy {
             builder = builder.no_proxy();
         }

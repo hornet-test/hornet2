@@ -188,6 +188,7 @@ mod tests {
             resent: false,
             span: None,
             started: std::time::SystemTime::now(),
+            timings: None,
             exchange: None,
             elapsed: std::time::Duration::ZERO,
             criteria: Vec::new(),

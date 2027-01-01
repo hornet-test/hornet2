@@ -33,6 +33,7 @@ use crate::runtime::{MessageData, ReceivedBody, Runtime, WorkflowValues, to_text
 use crate::schema::SchemaCheck;
 use crate::think::Pauses;
 use crate::timeline::Timeline;
+use crate::timing::{Timings, client_builder, timed};
 use crate::trace::{SpanContext, TraceId};
 
 /// How requests are sent.
@@ -184,14 +185,14 @@ impl SessionPool {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Session {
     fn new(opts: &RunOptions) -> Result<Self, String> {
         let jar = Arc::new(SessionJar::default());
-        let mut builder = reqwest::Client::builder().cookie_provider(jar.clone());
+        let mut builder = client_builder()?.cookie_provider(jar.clone());
         if opts.no_proxy {
             builder = builder.no_proxy();
         }
@@ -237,6 +238,10 @@ pub struct StepReport {
     /// The trace and span named in the request's `traceparent` header.
     #[serde(flatten)]
     pub span: Option<SpanContext>,
+    /// Where the time of the request went. The step takes longer, because it
+    /// also prepares the request and checks the response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timings: Option<Timings>,
     /// Where the request is in [`RunOptions::exchanges`].
     #[serde(skip)]
     pub exchange: Option<usize>,
@@ -519,6 +524,7 @@ impl<'a> Ctx<'a> {
             elapsed: Duration::ZERO,
             resent: false,
             span: None,
+            timings: None,
             exchange: None,
             criteria: Vec::new(),
             outputs: IndexMap::new(),
@@ -889,15 +895,17 @@ async fn run_step(
             request_headers: headers,
             request_body: sent_body.unwrap_or_default().into(),
             response: None,
+            timings: None,
             secrets,
             comment: Some(format!("{}: {}", workflow.workflow_id, step.step_id)),
         }
     });
     let started = Instant::now();
     rt.request = Some(request);
-    let result = receive(req, exchange.as_mut(), &mut sr.resent).await;
+    let result = receive(req, exchange.as_mut(), sr).await;
     if let (Some(all), Some(mut e)) = (&opts.exchanges, exchange) {
         e.elapsed = started.elapsed();
+        e.timings = sr.timings;
         if let (Err(why), Some(comment)) = (&result, &mut e.comment) {
             *comment += &format!(" ({why})");
         }
@@ -962,13 +970,14 @@ fn connection_lost(e: &reqwest::Error) -> bool {
     false
 }
 
-/// Sends a request and reads its response, noting it in `exchange`. Like
+/// Sends a request and reads its response, noting it in `exchange` and what
+/// it took in `sr`. Like
 /// browsers and Go's client (k6), it sends a request that changes nothing once
 /// more when the connection is lost.
 async fn receive(
     req: reqwest::RequestBuilder,
     exchange: Option<&mut Exchange>,
-    resent: &mut bool,
+    sr: &mut StepReport,
 ) -> Result<(u16, MessageData), String> {
     let (client, req) = req.build_split();
     let req = req.map_err(|e| format!("request failed: {}", describe(e)))?;
@@ -976,13 +985,19 @@ async fn receive(
         "GET" | "HEAD" | "OPTIONS" | "TRACE" => req.try_clone(),
         _ => None,
     };
-    let mut result = client.execute(req).await;
-    if let (Err(e), Some(again)) = (&result, again)
-        && connection_lost(e)
-    {
-        *resent = true;
-        result = client.execute(again).await;
-    }
+    let resent = &mut sr.resent;
+    let (result, mut timings) = timed(async {
+        let mut result = client.execute(req).await;
+        if let (Err(e), Some(again)) = (&result, again)
+            && connection_lost(e)
+        {
+            *resent = true;
+            result = client.execute(again).await;
+        }
+        result
+    })
+    .await;
+    sr.timings = Some(timings);
     let resp = result.map_err(|e| format!("request failed: {}", describe(e)))?;
     let status = resp.status().as_u16();
     let mut response = MessageData::default();
@@ -998,11 +1013,20 @@ async fn receive(
     let http_version = format!("{:?}", resp.version());
     let final_url = resp.url().clone();
     let binary = response.header("content-type").is_some_and(har::is_binary);
+    let reading = Instant::now();
+    let mut read = || {
+        timings.receive = Some(reading.elapsed());
+        sr.timings = Some(timings);
+    };
     let (text, bytes) = if exchange.is_some() && binary {
-        let bytes = resp.bytes().await.map_err(failed)?.to_vec();
+        let bytes = resp.bytes().await;
+        read();
+        let bytes = bytes.map_err(failed)?.to_vec();
         (String::from_utf8_lossy(&bytes).into_owned(), bytes)
     } else {
-        let text = resp.text().await.map_err(failed)?;
+        let text = resp.text().await;
+        read();
+        let text = text.map_err(failed)?;
         let bytes = exchange.as_ref().map(|_| text.clone().into_bytes());
         (text, bytes.unwrap_or_default())
     };

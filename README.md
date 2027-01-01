@@ -82,6 +82,10 @@ hornet record --target https://api.example.com -o petstore.arazzo.yaml
 - `--html FILE` で、結果を 1 つの HTML ファイルに書き出します。ワークフローごとに、各ステップの開始と長さ、判定、送ったリクエストと応答を並べ、失敗の原因になったステップは開いた状態で出します。スクリプトも外部ファイルも使わないので、CI の成果物としてそのまま開けます
   - 秘密の値は `--har` と同じ規則で伏せます。outputs も、秘密らしい名前の値は伏せます。秘密らしい名前のない個人データは残るので、渡す相手に注意してください
   - 20,000 文字を超える本文は途中までです（全体は `--har` にあります）
+- 応答時間を、DNS の問い合わせ、TCP 接続、TLS ハンドシェイク、応答待ち、本文の受信に分けて出します。HTML では時間軸の色で、`--format json` ではステップの `timings`（`dns`・`tcp`・`tls`・`wait`・`receive`、ミリ秒）で、HAR では `timings` で見られます
+  - 接続を使い回したリクエストには、DNS・TCP・TLS の値がありません。リダイレクトをたどったときは合計です
+  - リクエストの送信にかかった時間は `wait` に入ります。プロキシを通すときは、プロキシへの接続が `tcp` に入ります
+  - 途中で失敗したときも、そこまでの値を出します。タイムアウトがどの段階で起きたかがわかります
 - `--trace-url 'http://localhost:16686/trace/{traceId}'` のように、トレースを見るツールのアドレスを渡すと、HTML のトレース ID がリンクになり、テキスト出力にもそのアドレスを出します。`{spanId}` も使えます
 - `--otlp-endpoint http://localhost:4318` で、実行結果を OpenTelemetry のスパンとして OTLP/HTTP で送ります。ワークフロー、ステップの順に親子になり、リクエストを送ったステップの下には、サービス側が記録したスパンがつながります。OpenTelemetry Collector のほか、Jaeger など OTLP を直接受け取れるツールにも送れます
   - 指定しないときは、`OTEL_EXPORTER_OTLP_ENDPOINT` か `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` があればそこへ送ります。認証用のヘッダー（`OTEL_EXPORTER_OTLP_HEADERS`）、`OTEL_SERVICE_NAME`（既定は `hornet`）、`OTEL_RESOURCE_ATTRIBUTES` なども使えます。環境変数での送信は `OTEL_TRACES_EXPORTER=none` で止められます
