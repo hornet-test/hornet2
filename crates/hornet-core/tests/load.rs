@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use hornet_core::{LoadOptions, LoadReport, Sources, parse_str, run_load};
+use hornet_core::{LoadOptions, LoadReport, Profile, Sources, Target, parse_str, run_load};
 use serde_json::json;
 use wiremock::matchers::{body_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -45,8 +45,11 @@ async fn load_with(
     );
     let opts = LoadOptions {
         vus,
-        duration: Duration::from_millis(500),
-        rate,
+        profile: Profile::constant(
+            rate.map_or(Target::Vus(vus), Target::Rate),
+            Duration::from_millis(500),
+        )
+        .unwrap(),
         thresholds: thresholds.iter().map(|t| t.parse().unwrap()).collect(),
         base_url: Some(server.uri()),
         no_proxy: true,

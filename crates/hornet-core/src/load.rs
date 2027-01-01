@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::model::ArazzoDocument;
 use crate::openapi::Sources;
+use crate::profile::Profile;
 use crate::run::{RunOptions, SessionPool, StepReport, WorkflowReport, run_pooled};
 use crate::threshold::{Threshold, ThresholdResult};
 
@@ -23,10 +24,9 @@ pub struct LoadOptions {
     /// Virtual users; each runs one iteration at a time on its own
     /// connections.
     pub vus: usize,
-    pub duration: Duration,
-    /// Iterations to start per second. Without it every VU starts its next
-    /// iteration as soon as the previous one ends.
-    pub rate: Option<f64>,
+    /// When iterations start. A profile that sets a number of VUs has them
+    /// start their next iteration as soon as the previous one ends.
+    pub profile: Profile,
     /// Limits the run has to meet. Unless one of them limits the errors of the
     /// whole run, no iteration may fail.
     pub thresholds: Vec<Threshold>,
@@ -67,7 +67,7 @@ pub struct LoadReport {
     pub seconds: f64,
     pub iterations: u64,
     pub failed_iterations: u64,
-    /// Iterations `rate` asked for that no VU was free to start.
+    /// Iterations a rate asked for that no VU was free to start.
     pub dropped_iterations: u64,
     /// Steps that sent a request.
     pub requests: u64,
@@ -189,26 +189,42 @@ fn latency(h: &Histogram<u64>) -> Latency {
     }
 }
 
+/// An iteration of a rate that cannot start this long after it was due is
+/// dropped, so that an overloaded run does not catch up later.
+const MAX_DELAY: f64 = 0.1;
+
 /// When iterations start.
 struct Schedule {
     started: Instant,
-    deadline: Instant,
-    rate: Option<f64>,
+    profile: Profile,
     next: AtomicU64,
 }
 
 impl Schedule {
-    /// Waits for the next start; false when the test is over.
-    async fn wait(&self) -> bool {
-        if let Some(rate) = self.rate {
-            let n = self.next.fetch_add(1, Ordering::Relaxed);
-            let at = self.started + Duration::from_secs_f64(n as f64 / rate);
-            if at >= self.deadline {
+    /// Waits until VU number `vu` should start an iteration; false when it has
+    /// none left.
+    async fn wait(&self, vu: usize) -> bool {
+        let by_rate = self.profile.max_vus().is_none();
+        loop {
+            let now = self.started.elapsed().as_secs_f64();
+            let at = if by_rate {
+                self.profile
+                    .start_of(self.next.fetch_add(1, Ordering::Relaxed))
+            } else {
+                self.profile.vu_active(vu, now)
+            };
+            let Some(at) = at else {
                 return false;
+            };
+            if at > now {
+                let at = self.started + Duration::from_secs_f64(at);
+                tokio::time::sleep_until(at.into()).await;
+                return true;
             }
-            tokio::time::sleep_until(at.into()).await;
+            if !by_rate || now - at <= MAX_DELAY {
+                return true;
+            }
         }
-        Instant::now() < self.deadline
     }
 }
 
@@ -223,9 +239,6 @@ pub async fn run_load(
 ) -> Result<LoadReport, String> {
     if opts.vus == 0 {
         return Err("at least one VU is needed".into());
-    }
-    if opts.rate.is_some_and(|r| !r.is_finite() || r <= 0.0) {
-        return Err("the rate must be greater than zero".into());
     }
     let mut thresholds = opts.thresholds.clone();
     for t in &mut thresholds {
@@ -252,8 +265,7 @@ pub async fn run_load(
     let started = Instant::now();
     let schedule = Arc::new(Schedule {
         started,
-        deadline: started + opts.duration,
-        rate: opts.rate,
+        profile: opts.profile.clone(),
         next: AtomicU64::new(0),
     });
     let mut vus = tokio::task::JoinSet::new();
@@ -263,7 +275,7 @@ pub async fn run_load(
         let id = workflow_id.to_string();
         vus.spawn(async move {
             let sessions = SessionPool::default();
-            while schedule.wait().await {
+            while schedule.wait(vu).await {
                 let inputs = inputs.clone();
                 let report = run_pooled(&doc, &sources, &id, inputs, &run_opts, &sessions).await;
                 shards[vu % SHARDS]
@@ -283,9 +295,7 @@ pub async fn run_load(
         let mut stats = shard.lock().unwrap_or_else(PoisonError::into_inner);
         total.merge(std::mem::replace(&mut *stats, Stats::new()));
     }
-    let planned = opts
-        .rate
-        .map_or(0, |r| (r * opts.duration.as_secs_f64()).ceil() as u64);
+    let planned = opts.profile.planned().unwrap_or(0);
     let mut report = LoadReport {
         workflow_id: workflow_id.to_string(),
         passed: false,

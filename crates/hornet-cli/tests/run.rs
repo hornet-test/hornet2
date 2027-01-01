@@ -398,7 +398,10 @@ async fn load_reports_requests_and_failures() {
     let file = arazzo_file("load.yaml");
     let uri = server.uri();
     let load = |extra: &[&str]| {
-        let mut args = vec!["load", &file, "--base-url", &uri, "--duration", "1"];
+        let mut args = vec!["load", &file, "--base-url", &uri];
+        if !extra.contains(&"--stage") {
+            args.extend(["--duration", "1s"]);
+        }
         args.extend(extra);
         hornet_exit(&args)
     };
@@ -417,6 +420,14 @@ async fn load_reports_requests_and_failures() {
         "{out}"
     );
 
+    let stages = ["--stage", "500ms:40/s", "--stage", "500ms:0/s"];
+    let run = ["-w", "get-pet", "-i", "id=1", "--format", "json"];
+    let (code, out, err) = load(&[&run[..], &stages].concat());
+    assert_eq!(code, Some(0), "{out}{err}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let count = |k: &str| json[k].as_u64().unwrap();
+    assert_eq!(count("iterations") + count("droppedIterations"), 20);
+
     let base = ["-w", "get-pet", "-i", "id=1", "--rate", "5", "--threshold"];
     let (code, out, _) = load(&[&base[..], &["get:p95<30s"]].concat());
     assert_eq!(code, Some(0), "{out}");
@@ -431,8 +442,9 @@ async fn load_reports_requests_and_failures() {
             "needs a unit",
         ),
         (vec!["-w", "nope"], "no workflow with workflowId `nope`"),
-        (vec!["-w", "get-pet", "--vus", "0"], "at least one VU"),
-        (vec!["-w", "get-pet", "--rate", "0"], "greater than zero"),
+        (vec!["-w", "get-pet", "--vus", "0"], "must be above zero"),
+        (vec!["-w", "get-pet", "--rate", "0"], "must be above zero"),
+        (vec!["-w", "get-pet", "--stage", "1s"], "expected a stage"),
     ] {
         let (code, _, err) = load(&args);
         assert_eq!(code, Some(2));
