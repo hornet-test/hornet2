@@ -8,7 +8,7 @@ expect:
     - {consumer: post-api-avatar, producer: post-login, output: csrf-token}
     - {consumer: get-api-orders-order-id, producer: post-login, output: csrf-token}
     - {consumer: get-api-orders-order-id, producer: post-api-orders, output: id}
-  inputs: [password]
+  inputs: [email, password]
   warnings_contain: [no cookies]
   cookieJar: true
   forbidden: [LoginPageCsrf0001, ShopPageCsrf0002, LoginPassword0003, AnonSession0001, UserSession0002]

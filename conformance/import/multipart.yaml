@@ -6,7 +6,7 @@ expect:
   dependencies:
     - {consumer: post-comments, producer: post-login, output: thread_id}
     - {consumer: post-drafts, producer: post-login, output: thread_id}
-  inputs: [password]
+  inputs: [login, password]
   warnings_contain:
     - "step post-avatar: multipart request body has a file; omitted"
     - "step post-avatar-2: multipart request body has a file; omitted"

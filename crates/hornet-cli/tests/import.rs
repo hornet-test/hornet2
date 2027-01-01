@@ -144,7 +144,7 @@ mod cli_import {
         Mock::given(method("POST"))
             .and(path("/login"))
             .and(body_json(
-                json!({"username": "alice", "password": "runtime-pass-456"}),
+                json!({"username": "bob", "password": "runtime-pass-456"}),
             ))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(
@@ -181,6 +181,8 @@ mod cli_import {
             &server.uri(),
             "-i",
             "password=runtime-pass-456",
+            "-i",
+            "username=bob",
         ]);
         assert_eq!(code, Some(0), "{stdout}{stderr}");
         assert!(stdout.contains("✓ imported"), "{stdout}");

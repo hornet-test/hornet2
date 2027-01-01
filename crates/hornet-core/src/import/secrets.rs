@@ -68,6 +68,34 @@ pub(crate) fn secret_name(name: &str) -> bool {
     .any(|word| n.contains(word))
 }
 
+/// Whether `name` holds a password, as opposed to another credential.
+pub(crate) fn password_name(name: &str) -> bool {
+    let n = normalize_name(name);
+    n == "pwd"
+        || ["password", "passwd", "passphrase"]
+            .iter()
+            .any(|w| n.contains(w))
+}
+
+/// Whether `name`, sent next to a password, says who logs in.
+pub(crate) fn login_name(name: &str) -> bool {
+    let n = normalize_name(name);
+    matches!(
+        n.as_str(),
+        "user" | "account" | "accountname" | "identifier" | "identity" | "mail"
+    ) || [
+        "username",
+        "userid",
+        "login",
+        "loginid",
+        "loginname",
+        "email",
+        "emailaddress",
+    ]
+    .iter()
+    .any(|w| n.ends_with(w))
+}
+
 /// Splits an `Authorization` value into its scheme text and credential for
 /// any `<scheme> <credential>` pair except `Basic`. The scheme itself is
 /// kept in the generated header, so `Token abc` stays `Token {$steps...}`.
@@ -280,6 +308,31 @@ mod tests {
         for name in ["username", "page", "content-type", "accept"] {
             assert!(!secret_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn login_names_cover_common_forms() {
+        for name in [
+            "user_name",
+            "j_username",
+            "user[email]",
+            "loginId",
+            "identity",
+            "user",
+        ] {
+            assert!(login_name(name), "{name}");
+        }
+        for name in [
+            "name",
+            "id",
+            "first_name",
+            "last_login_at",
+            "email_verified",
+            "user_type",
+        ] {
+            assert!(!login_name(name), "{name}");
+        }
+        assert!(password_name("new_password") && !password_name("client_secret"));
     }
 
     #[test]

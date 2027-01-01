@@ -1,0 +1,12 @@
+# The name sent next to a password is an input, so that the flow can run as
+# someone else, and so is the same name later on. A common word such as
+# `admin` is only followed where the field is a name too. An address that a
+# response gave stays a link.
+name: login-name
+har: captures/login-name.har
+expect:
+  steps: 8
+  dependencies:
+    - {consumer: post-accounts, producer: get-invites-invite-id, output: email}
+  inputs: [loginId, password, username, password2, password3]
+  forbidden: [emp-20417, cap-password-Ln]

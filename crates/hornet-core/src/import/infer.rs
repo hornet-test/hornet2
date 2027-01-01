@@ -9,7 +9,7 @@ use crate::model::{OutputValue, Selector, TypeSpec};
 use super::capture::{BodyKind, JarNames, RawStep, RespBody, in_words, split_path};
 use super::naming::{camel, context_key, sanitize, sanitize_output, singularize_last, words};
 use super::openapi::{GenDoc, Matched};
-use super::secrets::{auth_token, mentions_secret_key, secret_name};
+use super::secrets::{auth_token, login_name, mentions_secret_key, password_name, secret_name};
 use crate::encoding::decode_cookie;
 
 const IGNORED_RESP_HEADERS: &str = "set-cookie date server content-length content-type content-encoding connection keep-alive transfer-encoding vary cache-control expires pragma x-powered-by strict-transport-security access-control-allow-origin access-control-allow-credentials access-control-allow-methods access-control-allow-headers access-control-expose-headers access-control-max-age";
@@ -54,6 +54,8 @@ pub(crate) struct Atom {
     pub kind: Option<JsonKind>,
     pub secret: bool,
     pub force_input: bool,
+    /// Who logs in: sent next to a password.
+    pub login: bool,
     /// The value is a number that is unique only within its parent.
     numbered: bool,
 }
@@ -595,6 +597,7 @@ fn atom(
         kind,
         secret,
         force_input: false,
+        login: false,
         numbered: false,
     }
 }
@@ -804,6 +807,7 @@ pub(crate) fn build_model(
         }
         BodyKind::None => BodyModel::None,
     };
+    mark_logins(&mut atoms);
     // Any string value that embeds structured text mentioning a secret-like
     // key becomes an input as a whole, wherever it appears in the request.
     for a in &mut atoms {
@@ -823,6 +827,23 @@ pub(crate) fn build_model(
         },
         atoms,
     )
+}
+
+/// Marks the login names: fields of the same form or object as a password.
+fn mark_logins(atoms: &mut [Atom]) {
+    let group = |loc: &Loc| match loc {
+        Loc::Form(_) => Some(Vec::new()),
+        Loc::Json(at) => at.split_last().map(|(_, object)| object.to_vec()),
+        _ => None,
+    };
+    let with_password: HashSet<_> = atoms
+        .iter()
+        .filter(|a| password_name(&a.hint))
+        .filter_map(|a| group(&a.loc))
+        .collect();
+    for a in atoms {
+        a.login = login_name(&a.hint) && group(&a.loc).is_some_and(|g| with_password.contains(&g));
+    }
 }
 
 fn secret_path_segment(segment: &str, secrets: &HashSet<String>) -> bool {
@@ -911,6 +932,8 @@ pub(crate) struct Builder {
     /// Whether a later step relies on cookies set by earlier responses.
     pub(crate) cookie_jar: bool,
     input_by_value: HashMap<String, String>,
+    /// Login names seen so far.
+    logins: HashSet<String>,
     input_names: HashSet<String>,
     pub(crate) input_types: indexmap::IndexMap<String, String>,
     pub(crate) inputs: Vec<String>,
@@ -939,6 +962,7 @@ impl Builder {
             jar: JarNames::default(),
             cookie_jar: false,
             input_by_value: HashMap::new(),
+            logins: HashSet::new(),
             input_names: HashSet::new(),
             input_types: indexmap::IndexMap::new(),
             inputs: Vec::new(),
@@ -1065,7 +1089,8 @@ impl Builder {
                 }
             }
             // What must become an input still does.
-            let input = |a: &Atom| a.secret || a.force_input || expression_like(&a.value);
+            let input =
+                |a: &Atom| a.secret || a.force_input || a.login || expression_like(&a.value);
             atoms.retain(|a| input(a) || !(beside(a) && self.names_pair(&a.value, &name)));
         }
     }
@@ -1147,6 +1172,13 @@ impl Builder {
                 .iter()
                 .any(|s| s.chars().count() >= 6 && a.value.contains(s.as_str()));
         if secret {
+            let n = self.input(&a.hint, &a.value, input_type(a));
+            return Some((format!("$inputs.{n}"), None));
+        }
+        // Another user's run must not name the recorded one later on.
+        let again = self.logins.contains(&a.value) && (!low || login_name(&a.hint));
+        if a.login || again {
+            self.logins.insert(a.value.clone());
             let n = self.input(&a.hint, &a.value, input_type(a));
             return Some((format!("$inputs.{n}"), None));
         }
