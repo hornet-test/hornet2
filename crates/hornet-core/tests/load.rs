@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use hornet_core::{LoadOptions, LoadReport, Profile, Sources, Target, parse_str, run_load};
+use hornet_core::{
+    LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Target, parse_str, run_load,
+};
 use serde_json::json;
 use wiremock::matchers::{body_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -43,6 +45,11 @@ async fn load_with(
             "/items": {"get": {"operationId": "items"}},
         }}),
     );
+    let shop = LoadWorkflow {
+        id: "shop".into(),
+        weight: 1.0,
+        inputs: json!({"user": "ann"}),
+    };
     let opts = LoadOptions {
         vus,
         profile: Profile::constant(
@@ -54,7 +61,7 @@ async fn load_with(
         base_url: Some(server.uri()),
         no_proxy: true,
     };
-    run_load(doc, sources, "shop", json!({"user": "ann"}), &opts).await
+    run_load(doc, sources, vec![shop], &opts).await
 }
 
 async fn server(count: u64) -> MockServer {

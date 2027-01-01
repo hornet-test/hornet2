@@ -10,8 +10,9 @@ mod openapi;
 mod secrets;
 
 pub use build::import_har;
-pub(crate) use capture::binary_mime;
+pub(crate) use capture::{binary_mime, split_path};
 pub use har::{Har, HarError, parse_har};
+pub(crate) use openapi::ApiMatcher;
 pub(crate) use secrets::{mentions_secret_key, secret_name};
 
 use indexmap::IndexMap;

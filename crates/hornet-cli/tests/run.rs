@@ -393,6 +393,71 @@ async fn string_typed_inputs_keep_cli_text_verbatim() {
 }
 
 #[tokio::test]
+async fn load_runs_workflows_in_the_mix_of_captured_traffic() {
+    let server = server().await;
+    Mock::given(path("/store/inventory"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load-mix");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        file.display().to_string()
+    };
+    write(
+        "api.yaml",
+        "openapi: 3.1.0\ninfo: {title: t, version: '1'}\npaths:\n  /pets/{id}: {get: {operationId: pet}}\n  /store/inventory: {get: {operationId: stock}}\n",
+    );
+    let file = write(
+        "w.arazzo.yaml",
+        "arazzo: 1.0.1
+info: {title: t, version: '1'}
+sourceDescriptions: [{name: api, url: api.yaml, type: openapi}]
+workflows:
+  - workflowId: pet
+    steps: [{stepId: get, operationId: pet, parameters: [{name: id, in: path, value: 1}]}]
+  - workflowId: stock
+    steps: [{stepId: get, operationId: stock}]
+",
+    );
+    let entry = |path: &str| serde_json::json!({"request": {"method": "GET", "url": format!("https://prod.test{path}")}});
+    let mut entries = vec![entry("/pets/5"); 3];
+    entries.extend([entry("/store/inventory"), entry("/app.js")]);
+    let har = serde_json::json!({"log": {"entries": entries}}).to_string();
+    let har = write("t.har", &har);
+
+    let uri = server.uri();
+    let load = |extra: &[&str]| {
+        let base = ["load", &file, "--base-url", &uri, "--duration", "1s"];
+        hornet_exit(&[&base[..], &["--rate", "40", "--format", "json"], extra].concat())
+    };
+    for args in [&["--mix-from", &har][..], &["-w", "pet=3", "-w", "stock"]] {
+        let (code, out, err) = load(args);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(err.contains("ignored 1 requests"), args[0] == "--mix-from");
+        let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let ran = |id: &str| json["workflows"][id]["iterations"].as_f64().unwrap();
+        let share = ran("pet") / (ran("pet") + ran("stock"));
+        assert!((0.65..0.85).contains(&share), "{out}");
+    }
+    for (args, message) in [
+        (&[][..], "choose workflows"),
+        (&["-w", "pet=x"], "invalid weight"),
+        (&["-w", "pet=0"], "must be above zero"),
+        (&["-w", "pet", "-w", "pet=2"], "given twice"),
+        (&["-w", "nope", "--mix-from", &har], "`nope`"),
+        (&["--mix-from", "/no/such.har"], "/no/such.har"),
+        (&["--mix-from", &file], "invalid HAR"),
+    ] {
+        let (code, _, err) = load(args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(err.contains(message), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn load_reports_requests_and_failures() {
     let server = server().await;
     let file = arazzo_file("load.yaml");

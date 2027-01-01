@@ -1,21 +1,31 @@
 //! `hornet load`: load testing with the workflows `hornet run` uses.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
+use hornet_core::import::parse_har;
 use hornet_core::load::Latency;
+use hornet_core::mix::captured_mix;
 use hornet_core::profile::parse_duration;
-use hornet_core::{LoadOptions, LoadReport, Profile, Stage, Target, Threshold, run_load};
+use hornet_core::{
+    ArazzoDocument, LoadOptions, LoadReport, LoadWorkflow, Profile, Sources, Stage, Target,
+    Threshold, run_load,
+};
 
 #[derive(Args)]
 pub struct LoadArgs {
     /// Arazzo file (YAML or JSON).
     file: PathBuf,
-    /// Workflow to run.
-    #[arg(short, long)]
-    workflow: String,
+    /// Workflow to run (repeatable), as `id` or, to run some more often than
+    /// others, `id=weight`. May be omitted when the file has only one.
+    #[arg(short, long = "workflow", value_name = "ID[=WEIGHT]")]
+    workflows: Vec<String>,
+    /// Run the workflows as often as the traffic in this HAR file suggests.
+    /// Considers every workflow unless some are chosen.
+    #[arg(long, value_name = "HAR")]
+    mix_from: Option<PathBuf>,
     /// Workflow input as `name=value`, read as in `hornet run`.
     #[arg(short, long = "input", value_parser = crate::parse_input)]
     inputs: Vec<(String, String)>,
@@ -82,10 +92,18 @@ pub fn run(args: LoadArgs) -> ExitCode {
 
 async fn load(args: LoadArgs) -> Result<LoadReport, String> {
     let (doc, sources) = crate::open(&args.file, &reqwest::Client::new()).await?;
-    if doc.workflow(&args.workflow).is_none() {
-        return Err(format!("no workflow with workflowId `{}`", args.workflow));
-    }
-    let inputs = crate::coerce_inputs(&doc, &args.workflow, &args.inputs);
+    let weights = match &args.mix_from {
+        Some(file) => weights_from(file, &doc, &sources, &args.workflows)?,
+        None => weights(&doc, &args.workflows)?,
+    };
+    let workflows = weights
+        .into_iter()
+        .map(|(id, weight)| LoadWorkflow {
+            inputs: crate::coerce_inputs(&doc, &id, &args.inputs).into(),
+            id,
+            weight,
+        })
+        .collect();
     let profile = if args.stages.is_empty() {
         let target = args.rate.map_or(Target::Vus(args.vus), Target::Rate);
         Profile::constant(target, args.duration)?
@@ -99,14 +117,89 @@ async fn load(args: LoadArgs) -> Result<LoadReport, String> {
         base_url: args.base_url,
         no_proxy: false,
     };
-    run_load(doc, sources, &args.workflow, inputs.into(), &opts).await
+    run_load(doc, sources, workflows, &opts).await
+}
+
+/// Reads `id` and `id=weight` arguments.
+fn weights(doc: &ArazzoDocument, args: &[String]) -> Result<Vec<(String, f64)>, String> {
+    if args.is_empty() {
+        return match doc.workflows.as_slice() {
+            [one] => Ok(vec![(one.workflow_id.clone(), 1.0)]),
+            _ => Err("choose workflows with --workflow, or give --mix-from".into()),
+        };
+    }
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for arg in args {
+        let (id, weight) = match arg.rsplit_once('=') {
+            Some((id, weight)) if doc.workflow(arg).is_none() => {
+                let weight = weight.parse();
+                (
+                    id,
+                    weight.map_err(|_| format!("invalid weight in `{arg}`"))?,
+                )
+            }
+            _ => (arg.as_str(), 1.0),
+        };
+        if doc.workflow(id).is_none() {
+            return Err(format!("no workflow with workflowId `{id}`"));
+        }
+        if out.iter().any(|(o, _)| o == id) {
+            return Err(format!("workflow `{id}` is given twice"));
+        }
+        out.push((id.to_string(), weight));
+    }
+    Ok(out)
+}
+
+/// Estimates weights from captured traffic and shows on stderr how close the
+/// workflows come to it.
+fn weights_from(
+    file: &Path,
+    doc: &ArazzoDocument,
+    sources: &Sources,
+    ids: &[String],
+) -> Result<Vec<(String, f64)>, String> {
+    let fail = |e: String| format!("{}: {e}", file.display());
+    let ids: Vec<&str> = if ids.is_empty() {
+        let all = doc.workflows.iter();
+        all.map(|w| w.workflow_id.as_str()).collect()
+    } else {
+        ids.iter().map(String::as_str).collect()
+    };
+    if let Some(id) = ids.iter().find(|id| doc.workflow(id).is_none()) {
+        return Err(format!(
+            "no workflow with workflowId `{id}` (--mix-from sets the weights)"
+        ));
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| fail(e.to_string()))?;
+    let har = parse_har(&text).map_err(|e| fail(e.to_string()))?;
+    let mix = captured_mix(doc, sources, &ids, &har).map_err(fail)?;
+    let total: f64 = mix.weights.iter().map(|(_, w)| w).sum();
+    eprintln!("workflows by the traffic in {}:", file.display());
+    for (id, weight) in &mix.weights {
+        eprintln!("  {id}: {:.1}%", weight * 100.0 / total);
+    }
+    eprintln!("requests, captured -> planned:");
+    for o in &mix.operations {
+        eprintln!("  {}: {:.1}% -> {:.1}%", o.operation, o.captured, o.planned);
+    }
+    if mix.unmatched > 0 {
+        eprintln!(
+            "ignored {} requests that are not in the OpenAPI descriptions",
+            mix.unmatched
+        );
+    }
+    Ok(mix.weights)
 }
 
 fn print_report(r: &LoadReport) {
     println!(
-        "{}: {} iterations in {:.1} s, {} failed, {} dropped",
-        r.workflow_id, r.iterations, r.seconds, r.failed_iterations, r.dropped_iterations
+        "{} iterations in {:.1} s, {} failed, {} dropped",
+        r.iterations, r.seconds, r.failed_iterations, r.dropped_iterations
     );
+    for (id, w) in &r.workflows {
+        println!("  {id}: {} iterations, {} failed", w.iterations, w.failed);
+    }
     println!(
         "  {} requests, {:.0} per second",
         r.requests, r.requests_per_second

@@ -13,7 +13,8 @@ crates/hornet-core/   library: model, loader, validate, expr (runtime expression
                       runtime (evaluating expressions), criteria (successCriteria),
                       import (HAR -> Arazzo/OpenAPI, dependency inference),
                       har (writing HAR, masking), record (recording proxy),
-                      load (repeated runs)
+                      load (repeated runs), profile (stages), mix (captured ratios),
+                      threshold
 crates/hornet-cli/    the `hornet` binary (clap): validate, run, load, import har, record
 conformance/          spec cases shared by tests; see conformance/README.md
                       (import/ holds labelled HAR captures, accuracy/

@@ -109,6 +109,11 @@ impl Sources {
         self.docs.get(name)
     }
 
+    /// The loaded documents by source description name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.docs.iter().map(|(name, doc)| (name.as_str(), doc))
+    }
+
     /// Loads the OpenAPI source descriptions of `doc` that are local files,
     /// relative to `base_dir`. Remote URLs and Arazzo or AsyncAPI sources are
     /// skipped; the caller may [`insert`](Self::insert) them itself.
